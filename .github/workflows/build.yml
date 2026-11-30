@@ -1,0 +1,61 @@
+name: Build Ripple for Mac
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+jobs:
+  mac:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Set version
+        run: npm version --no-git-tag-version --allow-same-version "1.0.${{ github.run_number }}"
+
+      - name: Build universal app (Apple Silicon + Intel)
+        run: npx electron-builder --mac dir --universal --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      - name: Sign ad-hoc, package zip and dmg
+        run: |
+          APP="dist/mac-universal/Ripple.app"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
+          ditto -c -k --keepParent "$APP" Ripple-mac.zip
+          mkdir dmg && cp -R "$APP" dmg/ && ln -s /Applications dmg/Applications
+          hdiutil create -volname Ripple -srcfolder dmg -ov -format UDZO Ripple.dmg
+
+      - name: Smoke test (app launches and serves)
+        run: |
+          "dist/mac-universal/Ripple.app/Contents/MacOS/Ripple" --hidden &
+          PID=$!
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:4777/api/ping && break; sleep 1; done
+          curl -sf http://127.0.0.1:4777/api/ping
+          kill $PID || true
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v1.0.${{ github.run_number }}" Ripple.dmg Ripple-mac.zip \
+            --title "Ripple 1.0.${{ github.run_number }}" \
+            --notes "Download **Ripple.dmg**, open it and drag Ripple to Applications. Already installed? Ripple updates itself." \
+            --latest

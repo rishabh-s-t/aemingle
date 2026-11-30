@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Set up Ripple</title>
+<style>
+  :root { --bg:#1b1c1f; --panel:#232428; --panel-2:#2a2b30; --line:#34353b; --text:#e7e7ea; --dim:#8b8c94; --faint:#5d5e66; --accent:#3d6df0; --ok:#3ccf8e; --warn:#f5b042; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text); font: 13px/1.5 -apple-system, BlinkMacSystemFont, Inter, sans-serif; }
+  .wrap { max-width: 720px; margin: 0 auto; padding: 56px 32px 48px; }
+  .hero { display: flex; gap: 16px; align-items: center; margin-bottom: 32px; }
+  .mark { width: 52px; height: 52px; border-radius: 14px; background: linear-gradient(#4678ff,#2c4ee3); display: grid; place-items: center; }
+  .mark i { width: 30px; height: 30px; border-radius: 50%; border: 3px solid #fff; box-shadow: inset 0 0 0 5px #3a62f2, inset 0 0 0 8px #fff; }
+  h1 { font-size: 24px; margin: 0; letter-spacing: -.3px; }
+  .sub { color: var(--dim); margin-top: 2px; }
+  .step { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; margin-bottom: 12px; display: grid; grid-template-columns: 28px 1fr; gap: 14px; }
+  .dot { width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--faint); display: grid; place-items: center; font-size: 13px; color: var(--faint); margin-top: 1px; }
+  .step.ok .dot { background: var(--ok); border-color: var(--ok); color: #0b2a1c; font-weight: 700; }
+  .step.wait .dot { border-color: var(--warn); color: var(--warn); }
+  h2 { font-size: 15px; margin: 0 0 2px; }
+  .msg { color: var(--dim); }
+  .step.ok .msg { color: var(--ok); }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  button { font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 12px; cursor: pointer; }
+  button:hover { border-color: #4a4b53; background: #303137; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  ol { margin: 10px 0 0; padding-left: 20px; color: var(--text); }
+  ol li { margin: 4px 0; }
+  kbd { background: var(--panel-2); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; font: 11.5px ui-monospace, Menlo, monospace; }
+  .path { font: 11.5px ui-monospace, Menlo, monospace; color: var(--dim); word-break: break-all; margin-top: 8px; }
+  .hidden { display: none !important; }
+  .foot { display: flex; justify-content: space-between; align-items: center; margin-top: 24px; color: var(--faint); }
+  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #2c2d33; border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; opacity: 0; transition: opacity .2s; }
+  .toast.on { opacity: 1; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hero">
+    <div class="mark"><i></i></div>
+    <div><h1>Welcome to Ripple</h1><div class="sub">Three things to connect, once. Each one turns green on its own.</div></div>
+  </div>
+
+  <section class="step" id="s-ae">
+    <div class="dot">1</div>
+    <div>
+      <h2>After Effects</h2>
+      <div class="msg" id="ae-msg">Checking…</div>
+      <div class="actions hidden" id="ae-allow"><button class="primary" data-run="install-ae">Allow</button></div>
+    </div>
+  </section>
+
+  <section class="step" id="s-pref">
+    <div class="dot">2</div>
+    <div>
+      <h2>Let After Effects receive from Ripple</h2>
+      <div class="msg" id="pref-msg">Checking…</div>
+    </div>
+  </section>
+
+  <section class="step" id="s-ext">
+    <div class="dot">3</div>
+    <div>
+      <h2>Ripple Capture button in your browser</h2>
+      <div class="msg" id="ext-msg">Checking…</div>
+      <div id="ext-how">
+        <ol>
+          <li><span id="open-browser"></span> Ripple copied its extensions address, so press <kbd>⌘L</kbd>, <kbd>⌘V</kbd>, <kbd>Return</kbd>.</li>
+          <li>Turn on <b>Developer mode</b> (top right).</li>
+          <li>Click <b>Load unpacked</b>, press <kbd>⌘⇧G</kbd>, then <kbd>⌘V</kbd> <kbd>Return</kbd> and click <b>Select</b>. <button data-run="copy-ext-path" data-toast="Folder path copied">Copy folder path</button></li>
+          <li>Pin <b>Ripple Capture</b> to the toolbar.</li>
+        </ol>
+        <div class="path" id="ext-path"></div>
+      </div>
+      <div class="actions hidden" id="ext-reload"><span class="msg">In your browser's extensions page, click ↻ on Ripple Capture.</span></div>
+    </div>
+  </section>
+
+  <section class="step" id="s-try">
+    <div class="dot">4</div>
+    <div>
+      <h2>Try it</h2>
+      <div class="msg">On any website, click Ripple Capture. The page opens in Ripple, already tagged. Press <b>Build Entire Comp</b> and After Effects comes forward with the comp.</div>
+      <div class="actions"><button data-run="open-example" data-go="/">Open an example page</button></div>
+    </div>
+  </section>
+
+  <div class="foot">
+    <span id="ver"></span>
+    <button class="primary" id="done">Done</button>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+<script>
+  const $ = s => document.querySelector(s);
+  const toast = t => { const e = $('#toast'); e.textContent = t; e.classList.add('on'); setTimeout(() => e.classList.remove('on'), 1800); };
+  const set = (id, state, msg) => { const s = $(id); s.classList.remove('ok', 'wait'); if (state) s.classList.add(state); s.querySelector('.msg').textContent = msg; };
+  async function run(action) { const r = await fetch('/api/setup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action }) }); render(await r.json()); }
+  document.addEventListener('click', async e => {
+    const b = e.target.closest('[data-run]'); if (!b) return;
+    await run(b.dataset.run);
+    if (b.dataset.toast) toast(b.dataset.toast);
+    if (b.dataset.go) location.href = b.dataset.go;
+  });
+  $('#done').onclick = async () => { await run('done'); location.href = '/'; };
+
+  function render(s) {
+    $('#ver').textContent = 'Ripple ' + s.version;
+    // 1. engine in After Effects
+    if (!s.ae.installs.length) set('#s-ae', 'wait', 'After Effects isn’t installed in Applications. Ripple will set it up as soon as it is.');
+    else if (s.ae.needsAdmin) set('#s-ae', 'wait', 'Ripple needs your Mac password once to add itself to After Effects.');
+    else set('#s-ae', 'ok', 'Ready in ' + s.ae.installs.join(', ') + '. It loads by itself when After Effects starts.');
+    $('#ae-allow').classList.toggle('hidden', !s.ae.needsAdmin);
+    // 2. scripting permission
+    if (s.ae.connected || s.ae.pref === 'on') set('#s-pref', 'ok', s.ae.connected ? 'Connected. After Effects is listening.' : 'On. After Effects will connect when you open it.');
+    else if (s.ae.prefPending) set('#s-pref', 'wait', 'After Effects is open. Quit it once and Ripple switches this on.');
+    else set('#s-pref', 'wait', 'Open After Effects once and quit it, and Ripple will switch this on.');
+    // 3. extension
+    const e = s.extension;
+    $('#ext-path').textContent = e.dir;
+    if (e.needsReload) set('#s-ext', 'wait', 'There’s a newer Ripple Capture.');
+    else if (e.connected) set('#s-ext', 'ok', 'Connected.');
+    else set('#s-ext', 'wait', 'Not added yet:');
+    $('#ext-how').classList.toggle('hidden', e.connected);
+    $('#ext-reload').classList.toggle('hidden', !e.needsReload);
+    const ob = $('#open-browser');
+    if (!ob.dataset.done) {
+      ob.dataset.done = 1;
+      const bs = s.browsers.length ? s.browsers : [{ name: 'Arc' }];
+      ob.innerHTML = bs.map(b => `<button data-run="open-browser:${b.name}">Open ${b.name}</button>`).join(' ');
+    }
+    if (s.onboarded) $('#done').textContent = 'Close';
+  }
+  async function poll() { try { render(await (await fetch('/api/setup')).json()); } catch (e) {} setTimeout(poll, 1500); }
+  poll();
+</script>
+</body>
+</html>

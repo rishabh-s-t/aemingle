@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ripple AE</title>
+<link rel="stylesheet" href="/app/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="mark"></span>Ripple AE</div>
+  <div class="file"><span id="pageName">…</span><span id="origin" class="origin"></span>
+    <select id="captures" title="Earlier captures"><option value="">Captures…</option></select></div>
+  <div class="spacer"></div>
+  <div id="aeStatus" class="ae-status" title="">After Effects</div>
+  <span id="saveState" class="save-state">Saved</span>
+  <button id="undoBtn" class="ghost icon" disabled title="Undo (⌘Z)">↶</button>
+  <button id="redoBtn" class="ghost icon" disabled title="Redo (⇧⌘Z)">↷</button>
+  <button id="reloadBtn" class="ghost" title="Reload the page from disk">Reload</button>
+</header>
+
+<nav class="actions">
+  <button class="act primary" data-action="build" title="Build the whole page in After Effects, or update it in place if it's already there">
+    <b>Build Entire Comp</b><small>whole page</small></button>
+  <span class="sep"></span>
+  <button class="act" data-action="vector" data-needs-sel title="Rebuild the selection as native shape and text layers">
+    <b>Export as Vector</b><small>shapes + live text</small></button>
+  <button class="act" data-action="vector-motion" data-needs-sel title="Same as Vector, plus the selection's presets (never touches existing keyframes)">
+    <b>Vector + Motion</b><small>with presets</small></button>
+  <button class="act" data-action="raster" data-needs-sel title="Flatten the selection into one 4x image in the right spot">
+    <b>Export as Raster</b><small>4x image</small></button>
+  <button class="act" data-action="comp" data-needs-sel title="Build the selection as its own comp, at its own size">
+    <b>Export as Comp</b><small>precomp</small></button>
+  <div class="spacer"></div>
+  <label class="alpha-toggle" title="Leave out the page background and each component's own background in every export">
+    <input type="checkbox" id="alphaToggle"><span class="sw"></span><b>Alpha</b><small>no backgrounds</small>
+  </label>
+  <span class="sep"></span>
+  <span id="selInfo" class="sel-info">Nothing selected</span>
+</nav>
+
+<main>
+  <section class="canvas" id="canvas">
+    <div class="stage" id="stage">
+      <div class="shift" id="shift">
+        <iframe id="preview" title="Page preview"></iframe>
+        <div class="overlay" id="overlay"></div>
+      </div>
+    </div>
+    <div class="frame-label" id="frameLabel"></div>
+    <div class="empty-state" id="emptyState" hidden>
+      <div class="es-card">
+        <div class="es-title">Capture a page to start</div>
+        <ol>
+          <li>Go to any website in your browser.</li>
+          <li>Click the <b>Ripple Capture</b> button in the toolbar.</li>
+          <li>Pick <b>Whole page</b>, <b>Visible screen</b>, <b>Pick element</b> or a custom size.</li>
+        </ol>
+        <p>It opens here, already tagged.</p>
+        <p><a href="/setup" class="es-link">Setup</a> · <a href="#" class="es-link" id="openExample">Open an example page</a></p>
+      </div>
+    </div>
+  </section>
+
+  <aside class="side">
+    <div class="panel layers">
+      <div class="panel-head">Layers
+        <span class="tools">
+          <button id="dupBtn" class="tool" title="Duplicate (⌘D)">Duplicate</button>
+          <button id="hideBtn" class="tool" title="Hide / show (⇧⌘H)">Hide</button>
+          <button id="delBtn" class="tool danger" title="Delete (⌫)">Delete</button>
+        </span>
+      </div>
+      <div class="tree" id="tree" tabindex="0"></div>
+    </div>
+    <div class="panel inspector" id="inspector"></div>
+  </aside>
+</main>
+
+<div class="toasts" id="toasts"></div>
+<script src="/app/app.js"></script>
+</body>
+</html>

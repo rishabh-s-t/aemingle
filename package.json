@@ -1,0 +1,41 @@
+{
+  "name": "ripple",
+  "productName": "Ripple",
+  "version": "1.0.0",
+  "description": "Ripple: capture any web page and build it in After Effects",
+  "main": "electron/main.js",
+  "author": "Ripple Media",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --mac dir --universal"
+  },
+  "dependencies": {
+    "parse5": "^7.1.2",
+    "pngjs": "^7.0.0"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "media.ripple.ae",
+    "productName": "Ripple",
+    "directories": { "output": "dist" },
+    "files": ["electron/**", "src/**", "app/**", "package.json"],
+    "extraResources": [
+      { "from": "ae", "to": "ae" },
+      { "from": "extension", "to": "extension" },
+      { "from": "examples", "to": "examples" }
+    ],
+    "protocols": [{ "name": "Ripple", "schemes": ["ripple-ae"] }],
+    "mac": {
+      "category": "public.app-category.video",
+      "icon": "build/icon.png",
+      "identity": null,
+      "hardenedRuntime": false,
+      "extendInfo": { "LSUIElement": true }
+    }
+  }
+}

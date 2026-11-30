@@ -1,0 +1,44 @@
+{
+  "manifest_version": 3,
+  "name": "Ripple Capture",
+  "version": "2.0.0",
+  "description": "Capture any web page (or part of it) into the Ripple AE layers panel, ready for After Effects.",
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Ripple Capture",
+    "default_icon": {
+      "16": "icon16.png",
+      "32": "icon32.png",
+      "48": "icon48.png",
+      "128": "icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage",
+    "tabs",
+    "notifications"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "commands": {
+    "pick": {
+      "suggested_key": {
+        "default": "Alt+Shift+R",
+        "mac": "Alt+Shift+R"
+      },
+      "description": "Pick an element to capture"
+    }
+  }
+}
