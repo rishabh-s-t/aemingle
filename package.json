@@ -30,6 +30,7 @@
       { "from": "examples", "to": "examples" }
     ],
     "protocols": [{ "name": "Ripple", "schemes": ["ripple-ae"] }],
+    "fileAssociations": [{ "ext": "ripple", "name": "Ripple Project", "role": "Editor" }],
     "mac": {
       "category": "public.app-category.video",
       "icon": "build/icon.png",

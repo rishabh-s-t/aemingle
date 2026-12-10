@@ -119,10 +119,7 @@ const setupApi = {
     else if (action === 'done') { setup.writeState(Object.assign(setup.readState(), { onboarded: true })); }
     else if (action === 'open-example') {
       const ex = path.join(RES(), 'examples', 'dashboard.html');
-      const dest = path.join(exporter.aeHome(), 'captures', 'example-dashboard.html');
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.copyFileSync(ex, dest);
-      await fetch(`http://127.0.0.1:${PORT}/api/open`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ file: 'example-dashboard.html' }) });
+      if (server && server.ripple) server.ripple.addFrameFromFile(ex, { name: 'example-dashboard', origin: 'Example page', projectName: 'Example' });
     }
     return setupApi.status();
   },
@@ -160,7 +157,15 @@ async function startServer() {
 }
 
 // ---------------------------------------------------------------- lifecycle
-app.on('second-instance', () => showWindow(''));
+// double-clicked .ripple files: queued until the server is up
+const pendingFiles = [];
+function openRippleFile(file) {
+  if (!server || !server.ripple) { pendingFiles.push(file); return; }
+  try { server.ripple.importProject(fs.readFileSync(file, 'utf8')); showWindow(''); }
+  catch (e) { dialog.showErrorBox('Couldn’t open that file', e.message); }
+}
+app.on('open-file', (e, file) => { e.preventDefault(); if (/\.ripple$/i.test(file)) openRippleFile(file); });
+app.on('second-instance', (e, argv) => { const f = (argv || []).find(a => /\.ripple$/i.test(a)); if (f) openRippleFile(f); else showWindow(''); });
 app.on('open-url', (e, url) => { e.preventDefault(); if (!/wake/.test(url)) showWindow(''); });
 app.on('window-all-closed', e => e.preventDefault && e.preventDefault());
 app.on('activate', () => showWindow(''));
@@ -171,6 +176,9 @@ app.whenReady().then(async () => {
   exporter.setDriver(require('../src/driver-electron').electronDriver());
   try { await startServer(); }
   catch (e) { dialog.showErrorBox('Ripple couldn’t start', e.message); quit(); return; }
+
+  pendingFiles.splice(0).forEach(openRippleFile);
+  process.argv.filter(a => /\.ripple$/i.test(a)).forEach(openRippleFile);
 
   tray = new Tray(trayIcon());
   tray.setToolTip('Ripple');

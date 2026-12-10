@@ -94,3 +94,57 @@ function structureEdit(src, op, paths) {
 }
 
 module.exports.structureEdit = structureEdit;
+
+// ---------- frames ----------
+const FRAME_ATTRS = ['data-ae-frame', 'data-ae-width', 'data-ae-height', 'data-ae-viewport', 'data-ae-offset-y', 'data-ae-uid'];
+
+function pathOfNode(node) {
+  const p = [];
+  while (node && node.parentNode && node.tagName !== 'html') {
+    p.unshift(node.parentNode.childNodes.filter(isEl).indexOf(node));
+    node = node.parentNode;
+  }
+  return p;
+}
+function findFrameNode(doc) {
+  const stack = [doc];
+  while (stack.length) {
+    const n = stack.shift();
+    if (n.attrs && n.attrs.some(a => a.name === 'data-ae-frame')) return n;
+    if (n.childNodes) stack.push(...n.childNodes);
+    if (n.content && n.content.childNodes) {}            // <template> contents aren't frames
+  }
+  return null;
+}
+
+// what the page's frame element says about itself
+function frameInfo(src) {
+  const doc = parse5.parse(src, { sourceCodeLocationInfo: true });
+  const n = findFrameNode(doc);
+  if (!n) return null;
+  const a = Object.fromEntries(n.attrs.map(x => [x.name, x.value]));
+  return { path: pathOfNode(n), name: a['data-ae-frame'], width: parseInt(a['data-ae-width'], 10) || null, height: parseInt(a['data-ae-height'], 10) || null, uid: a['data-ae-uid'] || null };
+}
+
+function setFrameAttrs(src, set) {
+  const fi = frameInfo(src);
+  if (!fi) return src;
+  return patchHtml(src, [{ path: fi.path, set }]).html;
+}
+
+// A crop: the same page, with the frame moved onto one element (laid out at the source's width)
+function makeCrop(src, elPath, { name, width, height, viewport }) {
+  const fi = frameInfo(src);
+  const edits = [];
+  const same = fi && fi.path.join('.') === elPath.join('.');
+  if (fi && !same) edits.push({ path: fi.path, remove: FRAME_ATTRS });
+  edits.push({ path: elPath, set: { 'data-ae-frame': name, 'data-ae-width': String(Math.round(width)), 'data-ae-height': String(Math.round(height)),
+    'data-ae-viewport': String(Math.round(viewport)), 'data-ae-uid': 'f' + Math.random().toString(36).slice(2, 10) }, remove: same ? [] : ['data-ae-offset-y'] });
+  const r = patchHtml(src, edits);
+  if (r.errors.length) throw new Error(r.errors[0]);
+  return r.html;
+}
+
+module.exports.frameInfo = frameInfo;
+module.exports.setFrameAttrs = setFrameAttrs;
+module.exports.makeCrop = makeCrop;

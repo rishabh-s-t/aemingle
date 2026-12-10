@@ -519,8 +519,108 @@
     };
 
     // ---- the whole job ----
+    Run.prototype.frameCompExists = function () {
+        var tag = "ripple-frame:" + this.job.frame.uid;
+        return !!findItem(function (it) { return it instanceof CompItem && (it.comment === tag || it.comment.indexOf(tag + "|") === 0); });
+    };
+
+    // One element exported before its page has been built: it goes into the comp you have open,
+    // centred (or into a new comp at the element's size when no comp is open). No rig, no base plate.
+    Run.prototype.goLoose = function () {
+        var J = this.job, i, c, it;
+        var comps = [], box = null;
+        function grow(x, y, w, h) {
+            if (!box) box = { x1: x, y1: y, x2: x + w, y2: y + h };
+            else { box.x1 = Math.min(box.x1, x); box.y1 = Math.min(box.y1, y); box.x2 = Math.max(box.x2, x + w); box.y2 = Math.max(box.y2, y + h); }
+        }
+        for (i = 0; i < J.components.length; i++) {
+            c = J.components[i];
+            if (c.ensureOnly) continue;
+            comps.push(c);
+            if (c.layer && c.layer.png) grow(c.layer.png.box.x, c.layer.png.box.y, c.layer.png.box.w, c.layer.png.box.h);
+            else grow(c.rect.x, c.rect.y, c.rect.w, c.rect.h);
+        }
+        for (i = 0; i < J.items.length; i++) {
+            it = J.items[i];
+            if (it.kind === "png" && it.png) grow(it.png.box.x, it.png.box.y, it.png.box.w, it.png.box.h);
+            else grow(it.rect.x, it.rect.y, it.rect.w, it.rect.h);
+        }
+        if (!box) return "Nothing to place";
+        var bw = box.x2 - box.x1, bh = box.y2 - box.y1, cx = (box.x1 + box.x2) / 2, cy = (box.y1 + box.y2) / 2;
+        var comp = app.project.activeItem, made = false;
+        if (!(comp && comp instanceof CompItem)) {
+            var first = comps.length ? comps[0].name : J.items[0].name;
+            comp = app.project.items.addComp(first, Math.max(4, Math.ceil(bw)), Math.max(4, Math.ceil(bh)), 1, 10, J.fps);
+            comp.parentFolder = this.projFolder;
+            made = true;
+        }
+        var t = this.target(comp, cx - comp.width / 2, cy - comp.height / 2);
+        var done = {};
+        for (i = 0; i < comps.length; i++) {
+            c = comps[i];
+            if (inArr(J.precomps, c.uid)) done[c.uid] = this.loosePrecomp(c, t);
+            else { var r = this.ensureComponent(t, c, null, null); r.target = t; done[c.uid] = r; }
+        }
+        // elements of no exported component share one group null, so they move together
+        var loose = [];
+        for (i = 0; i < J.items.length; i++) if (!(J.items[i].comp && done[J.items[i].comp])) loose.push(J.items[i]);
+        var group = null;
+        if (loose.length > 1) {
+            group = this.upsert(t, { uid: loose[0].uid + ":group", name: loose[0].name + "-null", kind: "null", x: cx, y: cy, label: LABELS[0] }, { ensureOnly: true });
+            if (this.lastCreated) group.moveToBeginning();
+        }
+        var anchors = {}, withPreset = [];
+        for (i = 0; i < J.items.length; i++) {
+            it = J.items[i];
+            var host = it.comp ? done[it.comp] : null;
+            var tt = host ? host.target : t;
+            var parent = host ? host.layer : group;
+            var label = host ? host.label : LABELS[0];
+            var key = host ? it.comp : "_loose";
+            if (!anchors[key]) anchors[key] = (host ? topChildOf(tt.comp, host.layer) || host.layer : (group ? null : topContent(tt.comp, null)));
+            var s = { uid: it.uid, name: it.name, kind: it.kind, rect: it.rect, opacity: it.opacity, png: it.png, shape: it.shape, text: it.text, parent: parent, label: label };
+            if (!tt.map[it.uid] && anchors[key]) s.above = anchors[key];
+            var l = this.upsert(tt, s);
+            if (this.lastCreated) anchors[key] = l;
+            if (it.preset) withPreset.push([l, it.preset]);
+        }
+        for (i = 0; i < withPreset.length; i++) {
+            try { this.preset(withPreset[i][0], withPreset[i][1]); } catch (e) { this.notes.push(withPreset[i][0].name + ": preset failed (" + e.toString() + ")"); }
+        }
+        if (made) { try { comp.openInViewer(); } catch (e2) {} }
+        this.notes.push(made ? "No comp was open, so Ripple made \"" + comp.name + "\" at the element's size" : "Placed in \"" + comp.name + "\", centred");
+        return this.report();
+    };
+
+    Run.prototype.loosePrecomp = function (c, t) {
+        var J = this.job, F = J.frame;
+        var box = c.layer && c.layer.png ? c.layer.png.box : { x: c.rect.x, y: c.rect.y, w: c.rect.w, h: c.rect.h };
+        var pt = this.precompFor(c.uid);
+        if (!pt) {
+            var pc = app.project.items.addComp(c.name + "-comp", Math.max(4, Math.ceil(box.w)), Math.max(4, Math.ceil(box.h)), 1, t.comp.duration, J.fps);
+            pc.parentFolder = this.projFolder;
+            pc.comment = "ripple-precomp:" + F.uid + ":" + c.uid + ":" + box.x + ":" + box.y;
+            pt = this.target(pc, box.x, box.y);
+        }
+        var r = this.ensureComponent(pt, c, null, null);
+        r.target = pt;
+        var preUid = c.uid + ":pre";
+        if (!t.map[preUid]) {
+            var pl = t.comp.layers.add(pt.comp);
+            pl.name = c.name;
+            tp(pl).property("ADBE Position").setValue([box.x + box.w / 2 - t.ox, box.y + box.h / 2 - t.oy]);
+            tagLayer(pl, preUid, box.x + box.w / 2, box.y + box.h / 2);
+            pl.label = r.label;
+            pl.collapseTransformation = true;
+            t.map[preUid] = pl;
+            this.n.created++;
+        }
+        return r;
+    };
+
     Run.prototype.go = function () {
         var J = this.job, self = this, i;
+        if (J.action !== "build" && !this.frameCompExists()) return this.goLoose();
         var comp = this.frameComp();
         comp.time = 0;                        // parenting compensates at the current time: use the start
         var main = this.target(comp);
@@ -537,8 +637,8 @@
             var pre = self.precompFor(c.uid);
             var r;
             if (pre) {
-                r = self.ensureComponent(pre, c, null, null);
-                r.target = pre;
+                // it already has its own comp (Export as Comp): update it and make sure it sits in the page comp
+                r = self.buildPrecomp(c, main, rig, done);
             } else {
                 r = self.ensureComponent(main, c, outer ? outer.layer : rig.base, rig.main);
                 r.target = main;

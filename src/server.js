@@ -1,33 +1,34 @@
-// Local server for the layers panel: serves the app and the current page, saves tags,
-// receives captures from the browser extension, runs exports.
+// Local server for the Ripple window: serves the app and the open project's frames, saves tags,
+// receives captures from the browser extension, manages projects/frames/crops, runs exports.
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const { exec } = require('child_process');
-const { patchHtml, structureEdit } = require('./patch');
+const { patchHtml, structureEdit, makeCrop, setFrameAttrs } = require('./patch');
 const { exportPage, aeHome } = require('./exporter');
+const P = require('./projects');
 
 const APP_DIR = path.join(__dirname, '..', 'app');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png',
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.otf': 'font/otf', '.gif': 'image/gif', '.webp': 'image/webp', '.mp4': 'video/mp4', '.avif': 'image/avif' };
 
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' };
-function send(res, code, body, type = 'application/json') {
-  res.writeHead(code, Object.assign({ 'Content-Type': type, 'Cache-Control': 'no-store' }, CORS));
+function send(res, code, body, type = 'application/json', extra = {}) {
+  res.writeHead(code, Object.assign({ 'Content-Type': type, 'Cache-Control': 'no-store' }, CORS, extra));
   res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
 }
 function serveFile(res, file) {
   fs.readFile(file, (err, buf) => err ? send(res, 404, 'Not found', 'text/plain') : send(res, 200, buf, TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream'));
 }
 function inside(dir, file) { const r = path.relative(dir, file); return r && !r.startsWith('..') && !path.isAbsolute(r); }
-function readBody(req, max = 200e6) {
+function readBody(req, max = 400e6) {
   return new Promise((ok, bad) => {
     const chunks = []; let n = 0;
     req.on('data', c => { n += c.length; if (n > max) { bad(new Error('Too large')); req.destroy(); } else chunks.push(c); });
     req.on('end', () => { try { ok(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); } catch (e) { bad(e); } });
   });
 }
-const slug = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'capture';
+const slug = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
 
 function jobStates() {
   const inbox = path.join(aeHome(), 'inbox');
@@ -58,42 +59,62 @@ function cleanup() {
 
 function focusAfterEffects() {
   if (process.platform !== 'darwin') return;
-  // works for any AE version: find it by bundle id
   exec(`osascript -e 'tell application id "com.adobe.AfterEffects" to activate'`, err => {
     if (err) exec(`open -b com.adobe.AfterEffects`, () => {});
   });
 }
 
 function start(pageFile, port = 4777, hooks = {}) {
-  const capturesDir = path.join(aeHome(), 'captures');
   fs.mkdirSync(path.join(aeHome(), 'inbox'), { recursive: true });
-  fs.mkdirSync(capturesDir, { recursive: true });
   cleanup();
+  P.migrateCaptures();
 
-  // the page being edited can change: a new capture or the Captures menu switches it
-  const cur = { page: null, version: 0, origin: null, undo: [], redo: [] };
-  function openPage(file, origin) {
-    const p = path.resolve(file);
-    if (!fs.existsSync(p)) throw new Error('No such file: ' + p);
-    cur.page = p; cur.origin = origin || null; cur.version++; cur.undo = []; cur.redo = [];
+  // the open project; version goes up whenever its frames change or another project opens
+  const cur = { project: null, version: 0, hist: new Map() };
+  const histOf = fid => { if (!cur.hist.has(fid)) cur.hist.set(fid, { undo: [], redo: [] }); return cur.hist.get(fid); };
+  const bump = () => { cur.version++; };
+  function openProject(pid) {
+    const p = P.load(pid);
+    if (!p) return null;
+    cur.project = p; cur.hist = new Map(); bump();
+    P.setLastOpen(p.id);
+    return p;
   }
-  if (pageFile) openPage(pageFile);
-  const backupOf = p => p.replace(/\.html?$/i, '') + '.ripple-backup.html';
+  const last = P.lastOpen();
+  if (!(last && openProject(last))) { const l = P.list(); if (l.length) openProject(l[0].id); }
+  if (pageFile) {
+    if (!cur.project) openProject(P.create(path.basename(pageFile).replace(/\.html?$/i, '')).id);
+    P.addFrame(cur.project, fs.readFileSync(pageFile, 'utf8'), {}); bump();
+  }
+  const ensureProject = name => cur.project || openProject(P.create(name || 'Untitled').id);
+  const frameOf = fid => cur.project && cur.project.frames.find(f => f.id === (fid || cur.project.active));
+  const fileOf = f => path.join(P.dirOf(cur.project.id), f.file);
   let busy = false;
 
-  // every write to the page goes through here, so ⌘Z / ⇧⌘Z in the panel can step through them
-  const write = (html, label) => {
-    const before = fs.readFileSync(cur.page, 'utf8');
+  // every write to a frame goes through here, so ⌘Z / ⇧⌘Z can step through them
+  function write(f, html, label) {
+    const before = fs.readFileSync(fileOf(f), 'utf8');
     if (html === before) return false;
-    const backup = backupOf(cur.page);
-    if (!fs.existsSync(backup) && !inside(capturesDir, cur.page)) fs.writeFileSync(backup, before);
-    cur.undo.push({ html: before, label }); if (cur.undo.length > 200) cur.undo.shift();
-    cur.redo.length = 0;
-    fs.writeFileSync(cur.page, html);
+    const h = histOf(f.id);
+    h.undo.push({ html: before, label }); if (h.undo.length > 200) h.undo.shift();
+    h.redo.length = 0;
+    fs.writeFileSync(fileOf(f), html);
+    cur.project.updated = Date.now();
     return true;
+  }
+  const hist = f => { const h = f ? histOf(f.id) : { undo: [], redo: [] }; return { canUndo: h.undo.length > 0, canRedo: h.redo.length > 0 }; };
+
+  function projectInfo() {
+    const p = cur.project;
+    if (!p) return null;
+    return { id: p.id, name: p.name, active: p.active, frames: p.frames.map(f => Object.assign({}, f, { url: `/f/${p.id}/${f.file}` })) };
+  }
+
+  // used by the app (Finder double-click on a .ripple, the example page)
+  const api = {
+    importProject(text) { const p = P.importFile(text); openProject(p.id); return p; },
+    addFrameFromFile(file, meta = {}) { const p = ensureProject(meta.projectName || 'Untitled'); const f = P.addFrame(p, fs.readFileSync(file, 'utf8'), meta); bump(); return f; },
   };
-  const hist = () => ({ canUndo: cur.undo.length > 0, canRedo: cur.redo.length > 0 });
-  const needPage = res => { if (!cur.page) { send(res, 409, { ok: false, error: 'No page open. Capture one with the Ripple Capture button in your browser.' }); return true; } return false; };
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
@@ -103,16 +124,16 @@ function start(pageFile, port = 4777, hooks = {}) {
       if (p === '/' || p === '/index.html') return serveFile(res, path.join(APP_DIR, 'index.html'));
       if (p === '/setup' || p === '/setup.html') return serveFile(res, path.join(APP_DIR, 'setup.html'));
       if (p.startsWith('/app/')) { const f = path.join(APP_DIR, p.slice(5)); return inside(APP_DIR, f) ? serveFile(res, f) : send(res, 403, 'no', 'text/plain'); }
-      if (p.startsWith('/page/')) {
-        if (!cur.page) return send(res, 404, 'No page', 'text/plain');
-        const dir = path.dirname(cur.page), f = path.join(dir, p.slice(6));
+      if (p.startsWith('/f/')) {
+        const [, , pid, ...rest] = p.split('/');
+        const dir = P.dirOf(pid), f = path.join(dir, rest.join('/'));
         return inside(dir, f) ? serveFile(res, f) : send(res, 403, 'no', 'text/plain');
       }
 
       if (p === '/api/ping') {
         const ext = url.searchParams.get('ext');
         if (ext && hooks.onExtension) hooks.onExtension(ext);
-        return send(res, 200, { ok: true, app: 'ripple-ae', version: 2, desktop: !!hooks.desktop });
+        return send(res, 200, { ok: true, app: 'ripple-ae', version: 3, desktop: !!hooks.desktop });
       }
       if (p === '/api/setup') {
         if (!hooks.setup) return send(res, 404, { ok: false });
@@ -122,83 +143,114 @@ function start(pageFile, port = 4777, hooks = {}) {
       if (p === '/api/info') {
         let ae;
         try { const hb = JSON.parse(fs.readFileSync(path.join(aeHome(), 'ae-heartbeat.json'), 'utf8')); ae = { connected: Date.now() - hb.t < 6000, auto: hb.auto, saved: hb.saved !== false }; } catch (e) { ae = { connected: false }; }
-        const name = cur.page ? path.basename(cur.page) : null;
-        return send(res, 200, Object.assign({ page: name, pageUrl: name ? '/page/' + encodeURIComponent(name) : null, file: cur.page, version: cur.version, origin: cur.origin,
-          isCapture: !!(cur.page && inside(capturesDir, cur.page)), inbox: path.join(aeHome(), 'inbox'), ae, busy }, hist()));
+        return send(res, 200, Object.assign({ version: cur.version, project: projectInfo(), ae, busy }, hist(frameOf())));
       }
       if (p === '/api/jobs') return send(res, 200, jobStates());
 
-      if (p === '/api/captures') {
-        const list = fs.readdirSync(capturesDir).filter(n => /\.html$/.test(n)).map(n => {
-          const f = path.join(capturesDir, n);
-          let origin = null;
-          try { const m = /<meta name="ripple-origin" content="([^"]*)"/.exec(fs.readFileSync(f, 'utf8').slice(0, 4000)); origin = m && m[1]; } catch (e) {}
-          return { file: n, mtime: fs.statSync(f).mtimeMs, origin, current: cur.page === f };
-        }).sort((a, b) => b.mtime - a.mtime);
-        return send(res, 200, { list, dir: capturesDir });
+      // ---------- projects ----------
+      if (p === '/api/projects') return send(res, 200, { list: P.list().map(x => Object.assign(x, { current: !!(cur.project && cur.project.id === x.id) })) });
+      if (p === '/api/projects/export') {
+        const pid = url.searchParams.get('id') || (cur.project && cur.project.id);
+        const text = P.exportFile(pid);
+        if (!text) return send(res, 404, 'No project', 'text/plain');
+        const name = (P.load(pid).name || 'project').replace(/[\/\\:*?"<>|]+/g, '-');
+        return send(res, 200, text, 'application/json', { 'Content-Disposition': `attachment; filename="${encodeURIComponent(name)}.ripple"; filename*=UTF-8''${encodeURIComponent(name)}.ripple` });
       }
-      if (p === '/api/open' && req.method === 'POST') {
-        const { file } = await readBody(req);
-        const f = path.join(capturesDir, path.basename(file || ''));
-        if (!fs.existsSync(f)) return send(res, 404, { ok: false, error: 'Capture not found' });
-        openPage(f);
-        return send(res, 200, { ok: true, version: cur.version });
+      if (p.startsWith('/api/projects/') && req.method === 'POST') {
+        const op = p.split('/')[3];
+        const b = await readBody(req);
+        if (op === 'new') { const q = P.create(b.name || 'Untitled'); openProject(q.id); return send(res, 200, { ok: true, id: q.id }); }
+        if (op === 'open') return send(res, openProject(b.id) ? 200 : 404, { ok: !!cur.project });
+        if (op === 'rename') { P.rename(b.id || cur.project.id, b.name); if (cur.project && (b.id || cur.project.id) === cur.project.id) cur.project.name = b.name; bump(); return send(res, 200, { ok: true }); }
+        if (op === 'duplicate') { const q = P.duplicate(b.id || cur.project.id); openProject(q.id); return send(res, 200, { ok: true, id: q.id }); }
+        if (op === 'delete') {
+          const pid = b.id || cur.project.id;
+          P.remove(pid);
+          if (cur.project && cur.project.id === pid) { cur.project = null; const l = P.list(); if (l.length) openProject(l[0].id); else bump(); }
+          return send(res, 200, { ok: true });
+        }
+        if (op === 'import') { const q = api.importProject(b.content); return send(res, 200, { ok: true, id: q.id, name: q.name }); }
+        return send(res, 400, { ok: false, error: 'bad op' });
       }
 
-      // from the Ripple Capture browser extension
+      // ---------- frames ----------
+      if (p.startsWith('/api/frames/') && req.method === 'POST') {
+        const op = p.split('/')[3];
+        const b = await readBody(req);
+        if (!cur.project) return send(res, 409, { ok: false, error: 'No project open' });
+        const pr = cur.project;
+        if (op === 'activate') { if (frameOf(b.frame)) { pr.active = b.frame; P.save(pr); } return send(res, 200, Object.assign({ ok: true }, hist(frameOf(b.frame)))); }
+        if (op === 'update') {
+          const f = P.updateFrame(pr, b.frame, b);
+          if (f && b.name) write(f, setFrameAttrs(fs.readFileSync(fileOf(f), 'utf8'), { 'data-ae-frame': slug(b.name) || 'frame' }), 'Rename frame');
+          if (b.name) bump();
+          return send(res, 200, { ok: !!f });
+        }
+        if (op === 'crop') {
+          const src = frameOf(b.frame);
+          if (!src) return send(res, 404, { ok: false, error: 'Frame not found' });
+          const html = makeCrop(fs.readFileSync(fileOf(src), 'utf8'), b.path, { name: slug(b.name) || 'crop', width: b.w, height: b.h, viewport: b.vw });
+          const pos = b.x !== undefined && b.y !== undefined ? { x: b.x, y: b.y } : P.nextSpot(pr);
+          const f = P.addFrame(pr, html, { name: slug(b.name) || 'crop', kind: 'crop', origin: src.origin, x: pos.x, y: pos.y, w: b.w, h: b.h });
+          bump();
+          return send(res, 200, { ok: true, frame: f.id });
+        }
+        if (op === 'duplicate') {
+          const src = frameOf(b.frame);
+          const f = P.addFrame(pr, fs.readFileSync(fileOf(src), 'utf8'), { name: src.name + '-copy', kind: src.kind, origin: src.origin, x: src.x, y: src.y + src.h + 160, w: src.w, h: src.h }, { newUid: true });
+          write(f, setFrameAttrs(fs.readFileSync(fileOf(f), 'utf8'), { 'data-ae-frame': slug(f.name) }), 'Rename frame');
+          bump();
+          return send(res, 200, { ok: true, frame: f.id });
+        }
+        if (op === 'delete') { const f = P.removeFrame(pr, b.frame); bump(); return send(res, 200, { ok: !!f }); }
+        if (op === 'restore') { const f = P.restoreFrame(pr, b.frame); bump(); return send(res, 200, { ok: !!f }); }
+        return send(res, 400, { ok: false, error: 'bad op' });
+      }
+
+      // from the Ripple Capture browser extension: a new frame in the open project
       if (p === '/api/capture' && req.method === 'POST') {
         const { html, title, url: pageUrl, mode } = await readBody(req);
         if (!html || !/<html/i.test(html)) return send(res, 400, { ok: false, error: 'No HTML in capture' });
         let host = 'page';
         try { host = new URL(pageUrl).hostname.replace(/^www\./, ''); } catch (e) {}
-        const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-        const name = `${slug(host)}-${slug(title).slice(0, 28)}-${stamp}.html`;
-        const f = path.join(capturesDir, name);
-        fs.writeFileSync(f, html);
-        openPage(f, pageUrl);
+        const pr = ensureProject(title || host);
+        const f = P.addFrame(pr, html, { origin: pageUrl });
+        bump();
         if (hooks.onCapture) hooks.onCapture(f);
-        return send(res, 200, { ok: true, file: name, version: cur.version, panel: `http://localhost:${port}/`, mode, desktop: !!hooks.desktop });
+        return send(res, 200, { ok: true, file: f.file, project: pr.name, version: cur.version, panel: `http://localhost:${port}/`, mode, desktop: !!hooks.desktop });
       }
 
       if (p === '/api/focus-ae' && req.method === 'POST') { focusAfterEffects(); return send(res, 200, { ok: true }); }
-      if (p === '/api/reveal' && req.method === 'POST') { if (hooks.reveal && cur.page) hooks.reveal(cur.page); return send(res, 200, { ok: true }); }
 
-      if (p === '/api/save' && req.method === 'POST') {
-        if (needPage(res)) return;
-        const { edits, label } = await readBody(req);
-        const src = fs.readFileSync(cur.page, 'utf8');
-        const { html, errors } = patchHtml(src, edits || []);
-        write(html, label || 'Edit tags');
-        return send(res, 200, Object.assign({ ok: !errors.length, errors }, hist()));
-      }
-
-      if (p === '/api/structure' && req.method === 'POST') {
-        if (needPage(res)) return;
-        const { op, paths } = await readBody(req);
-        if (!['delete', 'duplicate'].includes(op)) return send(res, 400, { ok: false, error: 'bad op' });
-        const r = structureEdit(fs.readFileSync(cur.page, 'utf8'), op, paths || []);
-        write(r.html, op === 'delete' ? 'Delete' : 'Duplicate');
-        return send(res, 200, Object.assign({ ok: !r.errors.length, errors: r.errors, created: r.created }, hist()));
-      }
-
-      if (p === '/api/history' && req.method === 'POST') {
-        if (needPage(res)) return;
-        const { op } = await readBody(req);
-        const from = op === 'redo' ? cur.redo : cur.undo, to = op === 'redo' ? cur.undo : cur.redo;
-        if (!from.length) return send(res, 200, Object.assign({ ok: false, empty: true }, hist()));
-        const step = from.pop();
-        to.push({ html: fs.readFileSync(cur.page, 'utf8'), label: step.label });
-        fs.writeFileSync(cur.page, step.html);
-        return send(res, 200, Object.assign({ ok: true, label: step.label }, hist()));
-      }
-
-      if (p === '/api/export' && req.method === 'POST') {
-        if (needPage(res)) return;
+      // ---------- editing a frame ----------
+      if (['/api/save', '/api/structure', '/api/history', '/api/export'].includes(p) && req.method === 'POST') {
+        const b = await readBody(req);
+        const f = frameOf(b.frame);
+        if (!f) return send(res, 409, { ok: false, error: 'No frame open. Capture a page with the Ripple Capture button in your browser.' });
+        if (p === '/api/save') {
+          const { html, errors } = patchHtml(fs.readFileSync(fileOf(f), 'utf8'), b.edits || []);
+          write(f, html, b.label || 'Edit tags');
+          return send(res, 200, Object.assign({ ok: !errors.length, errors }, hist(f)));
+        }
+        if (p === '/api/structure') {
+          if (!['delete', 'duplicate'].includes(b.op)) return send(res, 400, { ok: false, error: 'bad op' });
+          const r = structureEdit(fs.readFileSync(fileOf(f), 'utf8'), b.op, b.paths || []);
+          write(f, r.html, b.op === 'delete' ? 'Delete' : 'Duplicate');
+          return send(res, 200, Object.assign({ ok: !r.errors.length, errors: r.errors, created: r.created }, hist(f)));
+        }
+        if (p === '/api/history') {
+          const h = histOf(f.id);
+          const from = b.op === 'redo' ? h.redo : h.undo, to = b.op === 'redo' ? h.undo : h.redo;
+          if (!from.length) return send(res, 200, Object.assign({ ok: false, empty: true }, hist(f)));
+          const step = from.pop();
+          to.push({ html: fs.readFileSync(fileOf(f), 'utf8'), label: step.label });
+          fs.writeFileSync(fileOf(f), step.html);
+          return send(res, 200, Object.assign({ ok: true, label: step.label }, hist(f)));
+        }
         if (busy) return send(res, 409, { ok: false, error: 'An export is already running.' });
-        const { action, paths, alpha } = await readBody(req);
         busy = true;
         try {
-          const r = await exportPage(cur.page, action, paths || [], { alpha: !!alpha });
+          const r = await exportPage(fileOf(f), b.action, b.paths || [], { alpha: !!b.alpha });
           return send(res, 200, { ok: true, id: r.job.id, summary: r.summary, warnings: r.warnings });
         } finally { busy = false; }
       }
@@ -207,6 +259,7 @@ function start(pageFile, port = 4777, hooks = {}) {
       send(res, 500, { ok: false, error: e.message });
     }
   });
+  server.ripple = api;
   return new Promise((ok, bad) => { server.on('error', bad); server.listen(port, '127.0.0.1', () => ok(server)); });
 }
 
