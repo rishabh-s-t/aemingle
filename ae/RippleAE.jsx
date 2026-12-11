@@ -5,8 +5,9 @@
 
 (function (thisObj) {
     var R = $.global.RippleAE = $.global.RippleAE || {};
-    R.version = "2.0.0";
+    R.version = "2.1.0";
     R.home = R.home || (Folder.userData.fsName + "/RippleAE");
+    R.IMPORT_FOLDER = "HTML Imports";
 
     // AE label colours: 0 none, 1 red, 2 yellow, 3 aqua, 4 pink, 5 lavender, 6 peach, 7 sea foam,
     // 8 blue, 9 green, 10 purple, 11 orange, 12 brown, 13 fuchsia, 14 cyan, 15 sandstone, 16 dark green
@@ -96,10 +97,11 @@
         this.notes = [];
         this.missingFonts = {};
         var F = job.frame;
-        this.projFolder = findItem(function (it) { return it instanceof FolderItem && it.name === F.name; }) || app.project.items.addFolder(F.name);
-        var pf = this.projFolder;
-        this.assetFolder = findItem(function (it) { return it instanceof FolderItem && it.name === F.name + "-assets" && it.parentFolder === pf; });
-        if (!this.assetFolder) { this.assetFolder = app.project.items.addFolder(F.name + "-assets"); this.assetFolder.parentFolder = pf; }
+        // everything Ripple brings in lives in one folder at the top of the project
+        this.projFolder = findItem(function (it) { return it instanceof FolderItem && it.name === R.IMPORT_FOLDER && it.parentFolder === app.project.rootFolder; });
+        if (!this.projFolder) this.projFolder = app.project.items.addFolder(R.IMPORT_FOLDER);
+        this.assetFolder = this.projFolder;
+        this.tidyOldFolders(F.name);
         // images always live next to the saved project: <project folder>/ripple-assets/<frame>/
         var projFile = app.project.file;
         if (!projFile) throw new Error("Save the After Effects project first");
@@ -107,6 +109,27 @@
         this.lib = ensureFolder(projFile.parent.fsName + "/ripple-assets/" + F.name);
         this.migrateLibrary(projFile.parent.fsName + "/ripple-assets");
     }
+
+    // older versions made a "<frame>" folder (with "<frame>-assets" inside) per import: fold them into the one folder
+    Run.prototype.tidyOldFolders = function (name) {
+        var root = app.project.rootFolder, target = this.projFolder, moved = 0;
+        var olds = [];
+        for (var i = 1; i <= root.numItems; i++) {
+            var f = root.item(i);
+            if (!(f instanceof FolderItem) || f === target || f.name !== name) continue;
+            var hasAssets = false;
+            for (var j = 1; j <= f.numItems; j++) if (f.item(j) instanceof FolderItem && f.item(j).name === name + "-assets") hasAssets = true;
+            if (hasAssets) olds.push(f);
+        }
+        for (var k = 0; k < olds.length; k++) {
+            var f2 = olds[k], items = [], subs = [];
+            for (var a = 1; a <= f2.numItems; a++) { var it = f2.item(a); if (it instanceof FolderItem && it.name === name + "-assets") { subs.push(it); for (var b = 1; b <= it.numItems; b++) items.push(it.item(b)); } else items.push(it); }
+            for (var c = 0; c < items.length; c++) { items[c].parentFolder = target; moved++; }
+            for (var d = 0; d < subs.length; d++) if (subs[d].numItems === 0) subs[d].remove();
+            if (f2.numItems === 0) f2.remove();
+        }
+        if (moved) this.notes.push("Moved " + moved + " item" + (moved === 1 ? "" : "s") + " from the old \"" + name + "\" folder into \"" + R.IMPORT_FOLDER + "\"");
+    };
 
     // images imported by older versions into ~/Documents/RippleAE/library move next to the project
     Run.prototype.migrateLibrary = function (assetsRoot) {

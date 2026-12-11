@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const { exec } = require('child_process');
-const { patchHtml, structureEdit, makeCrop, setFrameAttrs } = require('./patch');
+const { patchHtml, structureEdit, makeCrop, setFrameAttrs, setText, pasteHtml } = require('./patch');
 const { exportPage, aeHome } = require('./exporter');
 const P = require('./projects');
 
@@ -233,8 +233,20 @@ function start(pageFile, port = 4777, hooks = {}) {
           return send(res, 200, Object.assign({ ok: !errors.length, errors }, hist(f)));
         }
         if (p === '/api/structure') {
+          const src = fs.readFileSync(fileOf(f), 'utf8');
+          if (b.op === 'text') {
+            const r = setText(src, b.path || [], b.text == null ? '' : b.text);
+            if (r.error) return send(res, 200, Object.assign({ ok: false, errors: [r.error] }, hist(f)));
+            write(f, r.html, 'Edit text');
+            return send(res, 200, Object.assign({ ok: true, errors: [] }, hist(f)));
+          }
+          if (b.op === 'paste') {
+            const r = pasteHtml(src, b.path, [].concat(b.html || []));
+            if (r.created.length) write(f, r.html, 'Paste');
+            return send(res, 200, Object.assign({ ok: !r.errors.length, errors: r.errors, created: r.created }, hist(f)));
+          }
           if (!['delete', 'duplicate'].includes(b.op)) return send(res, 400, { ok: false, error: 'bad op' });
-          const r = structureEdit(fs.readFileSync(fileOf(f), 'utf8'), b.op, b.paths || []);
+          const r = structureEdit(src, b.op, b.paths || [], b.styles);
           write(f, r.html, b.op === 'delete' ? 'Delete' : 'Duplicate');
           return send(res, 200, Object.assign({ ok: !r.errors.length, errors: r.errors, created: r.created }, hist(f)));
         }

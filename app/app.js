@@ -297,7 +297,7 @@
     let st = F.doc.getElementById('ripple-ae-preview');
     if (!st) { st = F.doc.createElement('style'); st.id = 'ripple-ae-preview'; (F.doc.head || F.doc.documentElement).appendChild(st); }
     const alpha = $('#alphaToggle').checked;
-    st.textContent = 'html{scrollbar-width:none}::-webkit-scrollbar{display:none}[data-ae-hidden]{visibility:hidden!important}' + (alpha ?
+    st.textContent = 'html{scrollbar-width:none}::-webkit-scrollbar{display:none}[data-ae-hidden]{visibility:hidden!important}.ripple-editing{outline:2px solid #3d6df0!important;outline-offset:2px;cursor:text!important;user-select:text!important;-webkit-user-select:text!important;caret-color:#3d6df0}.ripple-editing::selection{background:rgba(61,109,240,.35)}' + (alpha ?
       'html,body,[data-ae-frame]{background:transparent!important}[data-ae="component"]{background:transparent!important;box-shadow:none!important;border-color:transparent!important}' : '');
     F.stage.classList.toggle('alpha', alpha);
   }
@@ -363,70 +363,203 @@
   }
 
   // events inside a frame's page
+  // what a click picks: the nearest tagged layer. ⌘-click picks the deepest element, double-click goes one level in
+  const pickOf = ev => { let el = ev.target; if (!el || el.nodeType !== 1) el = el && el.parentElement; return el; };
+  function climbIn(F, el) { let p = el; while (p && p !== F.doc.body && p !== F.doc.documentElement) { if (tagOf(p) || isFrame(p)) return p; p = p.parentElement; } return el; }
+  // one level inside `outer` towards `deep`: the nearest tagged layer on the way, else the direct child
+  function stepIn(outer, deep) {
+    if (!outer || !outer.contains(deep) || outer === deep) return null;
+    const chain = []; let p = deep; while (p && p !== outer) { chain.unshift(p); p = p.parentElement; }
+    return chain.find(n => tagOf(n)) || chain[0];
+  }
+  const isTextLeaf = el => !!el && !isFrame(el) && !Array.from(el.children).some(c => c.tagName !== 'BR') && el.textContent.trim().length > 0 && !/^(IMG|SVG|INPUT|TEXTAREA|SELECT|VIDEO|CANVAS)$/i.test(el.tagName);
+
   function bindDoc(F) {
     const d = F.doc;
-    const pick = ev => { let el = ev.target; if (!el || el.nodeType !== 1) el = el && el.parentElement; return el; };
-    const climb = el => { let p = el; while (p && p !== d.body && p !== d.documentElement) { if (tagOf(p) || isFrame(p)) return p; p = p.parentElement; } return el; };
+    const pick = pickOf, climb = el => climbIn(F, el);
     const toParent = ev => { const r = F.iframe.getBoundingClientRect(); return { x: r.left + ev.clientX * zoom, y: r.top + ev.clientY * zoom }; };
-    d.addEventListener('mousemove', ev => { const el = pick(ev); if (el !== hoverEl || hoverF !== F) { hoverEl = el; hoverF = F; drawOverlay(); if (F === act) highlightRow(el); } }, true);
+    const inEdit = ev => editing && editing.F === F && editing.el.contains(ev.target);
+    d.addEventListener('mousemove', ev => { if (inEdit(ev)) return; const el = pick(ev); if (el !== hoverEl || hoverF !== F) { hoverEl = el; hoverF = F; drawOverlay(); if (F === act) highlightRow(el); } }, true);
     d.addEventListener('mouseleave', () => { hoverEl = null; hoverF = null; drawOverlay(); }, true);
     d.addEventListener('mousedown', ev => {
+      if (inEdit(ev)) return;                       // let the caret and text selection work
+      if (editing) commitText();
       const p = toParent(ev);
       if (ev.button === 1 || (ev.button === 0 && spaceDown)) { ev.preventDefault(); startPan(p.x, p.y, F); return; }
-      if (ev.button === 0 && ev.altKey) { ev.preventDefault(); ev.stopPropagation(); altGesture(F, pick(ev), climb, p); }
+      if (ev.button === 0 && ev.altKey) { ev.preventDefault(); ev.stopPropagation(); altGesture(F, pick(ev), p); return; }
+      if (ev.button === 0) ev.preventDefault();      // no accidental text selection while picking layers
     }, true);
     d.addEventListener('click', async ev => {
+      if (inEdit(ev)) return;
       ev.preventDefault(); ev.stopPropagation();
-      if (ev.altKey || spaceDown) return;
-      const el = climb(pick(ev));
+      if (ev.altKey || spaceDown || ev.detail > 1) return;
+      const deep = pick(ev);
+      const el = (ev.metaKey || ev.ctrlKey) ? deep : climb(deep);
       if (F !== act) await activate(F);
-      select(el, ev.shiftKey || ev.metaKey || ev.ctrlKey);
+      select(el, ev.shiftKey);
       revealInTree(el);
     }, true);
+    d.addEventListener('dblclick', async ev => {
+      if (inEdit(ev)) return;
+      ev.preventDefault(); ev.stopPropagation();
+      const deep = pick(ev);
+      if (F !== act) await activate(F);
+      const cur = selection[selection.length - 1];
+      // one level in from the selection (or the layer you double-clicked); words get edited
+      let target = cur && cur.contains(deep) ? (stepIn(cur, deep) || deep) : climb(deep);
+      if (!isTextLeaf(target) && target === cur && isTextLeaf(deep)) target = deep;
+      if (isTextLeaf(target)) { select(target); editText(target); return; }
+      select(target); revealInTree(target);
+    }, true);
     d.addEventListener('contextmenu', async ev => {
+      if (inEdit(ev)) return;                       // the normal Copy / Paste menu while editing text
       ev.preventDefault(); ev.stopPropagation();
       const p = toParent(ev);
-      let el = ev.altKey ? pick(ev) : climb(pick(ev));
+      const deep = pick(ev);
+      let el = (ev.metaKey || ev.ctrlKey) ? deep : climb(deep);
       if (F !== act) await activate(F);
-      if (!selection.includes(el)) select(el);
-      showMenu(isFrame(el) ? frameMenu(F) : elementMenu(F), p.x, p.y);
+      if (!selection.some(s => s === el || s.contains(deep) && !isFrame(s))) select(el);
+      showMenu(isFrame(selection[0]) ? frameMenu(F, deep) : elementMenu(F, deep), p.x, p.y);
     }, true);
     d.addEventListener('wheel', ev => { const p = toParent(ev); onWheel(ev, p.x, p.y); }, { passive: false, capture: true });
     d.addEventListener('submit', ev => ev.preventDefault(), true);
     d.addEventListener('keydown', onKey, true);
     d.addEventListener('keyup', onKeyUp, true);
+    bindClip(d);
   }
 
-  // ⌥ + drag: pull an element out into its own crop frame. ⌥ + click (no drag): pick the deepest element
-  function altGesture(F, deep, climb, p0) {
-    // pull out what you'd expect: the selection under the cursor, else the card (component) you grabbed
-    const compUp = n => { let p = n; while (p && p !== F.frameEl && p !== F.doc.body) { if (tagOf(p) === 'component') return p; p = p.parentElement; } return null; };
-    let el = (F === act && selection.find(s => s.contains(deep) && !isFrame(s))) || compUp(deep) || climb(deep);
+  // every layer under the cursor, top first: for picking a layer hidden under a big one (a browser window, a background)
+  function layersUnder(F, deep) {
+    const out = []; let p = deep;
+    while (p && p !== F.doc.documentElement && p !== F.doc.body) { out.push(p); if (p === F.frameEl) break; p = p.parentElement; }
+    return out.filter(n => n === deep || tagOf(n) || isFrame(n)).slice(0, 14);
+  }
+
+  // ---------- editing text right in the page ----------
+  let editing = null;
+  function editText(el) {
+    const F = frameOfDoc(el.ownerDocument);
+    if (!F || F !== act) return;
+    if (!isTextLeaf(el)) { toast('warn', 'That layer has other layers inside', ['Double-click the words themselves to edit them.']); return; }
+    if (editing) commitText();
+    editing = { F, el, before: el.innerHTML, text: el.innerText };
+    el.setAttribute('contenteditable', 'plaintext-only');
+    el.setAttribute('spellcheck', 'false');
+    el.classList.add('ripple-editing');
+    el.focus();
+    const r = F.doc.createRange(); r.selectNodeContents(el);
+    const sel = F.doc.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    el.addEventListener('blur', onEditBlur);
+    drawOverlay();
+    $('#saveState').textContent = 'Editing text · Enter to save, Esc to cancel';
+  }
+  function onEditBlur() { setTimeout(() => { if (editing && editing.el.ownerDocument.activeElement !== editing.el) commitText(); }, 0); }
+  function endEdit() {
+    const { el, F } = editing;
+    el.removeEventListener('blur', onEditBlur);
+    el.removeAttribute('contenteditable'); el.removeAttribute('spellcheck'); el.classList.remove('ripple-editing');
+    if (!el.getAttribute('class')) el.removeAttribute('class');
+    const s = F.doc.getSelection(); if (s) s.removeAllRanges();
+    editing = null;
+    markDirty(); drawOverlay();
+  }
+  async function commitText() {
+    if (!editing) return;
+    const { el, F, text } = editing;
+    const next = el.innerText.replace(/\n+$/, '');
+    endEdit();
+    if (next === text.replace(/\n+$/, '')) return;
+    await setTextOf(F, el, next);
+  }
+  function cancelText() { if (!editing) return; editing.el.innerHTML = editing.before; endEdit(); }
+  async function setTextOf(F, el, text) {
+    await save();
+    const state = captureState([{ uid: el.getAttribute('data-ae-uid'), path: pathOf(el) }]);
+    const r = await api('/api/structure', { frame: F.id, op: 'text', path: pathOf(el), text });
+    setHistory(r);
+    if (!r.ok) { toast('err', 'Couldn’t change the text', r.errors); reloadFrame(F, state); return; }
+    reloadFrame(F, state);
+  }
+
+  // ---------- copy / paste layers ----------
+  let clip = null;
+  function copyLayers(cut) {
+    const els = selection.filter(el => !isFrame(el));
+    if (!els.length) return false;
+    clip = els.map(el => el.outerHTML.replace(/\s+contenteditable="[^"]*"/g, ''));
+    try { localStorage.setItem('rippleae-clip', JSON.stringify(clip)); } catch (e) {}
+    // the words go on the Mac clipboard too, so a text layer pastes as text in other apps
+    const words = els.map(el => el.innerText.trim()).filter(Boolean).join('\n');
+    if (words && navigator.clipboard) navigator.clipboard.writeText(words).catch(() => {});
+    if (cut) structure('delete', true);
+    else toast('', `Copied ${els.length} layer${els.length === 1 ? '' : 's'}`, ['⌘V to paste after the selection'], 1600);
+    return true;
+  }
+  async function pasteLayers() {
+    if (!clip) try { clip = JSON.parse(localStorage.getItem('rippleae-clip') || 'null'); } catch (e) {}
+    if (!clip || !act) return;
+    await save();
+    const anchor = selection[selection.length - 1];
+    const r = await api('/api/structure', { frame: act.id, op: 'paste', path: anchor ? pathOf(anchor) : null, html: clip });
+    setHistory(r);
+    if (!r.ok) { toast('err', 'Couldn’t paste', r.errors); return; }
+    reloadFrame(act, captureState((r.created || []).map(uid => ({ uid }))));
+  }
+
+  // ⌥ + drag (as in Figma): drop inside the frame to duplicate the layer there,
+  // drop it out on the canvas to make it its own crop frame. ⌥ + click picks the deepest element
+  function altGesture(F, deep, p0) {
+    let el = (F === act && selection.find(s => s.contains(deep) && !isFrame(s))) || climbIn(F, deep);
     if (isFrame(el)) el = deep;
     const r = el.getBoundingClientRect();
     const ew = { x: F.meta.x + r.left - F.size.fx, y: F.meta.y + r.top - F.size.fy };
     const w0 = toWorld(p0.x, p0.y);
     const grab = { x: w0.x - ew.x, y: w0.y - ew.y };
-    let ghost = null;
+    const insideOwn = (gx, gy) => gx + r.width / 2 >= F.meta.x && gx + r.width / 2 <= F.meta.x + F.stageW && gy + r.height / 2 >= F.meta.y && gy + r.height / 2 <= F.meta.y + F.stageH;
+    let ghost = null, tip = null;
     dragSession(e => {
       if (!ghost && Math.hypot(e.clientX - p0.x, e.clientY - p0.y) < 6) return;
       if (!ghost) {
         ghost = document.createElement('div'); ghost.className = 'crop-ghost';
         ghost.style.width = r.width + 'px'; ghost.style.height = r.height + 'px';
+        tip = document.createElement('span'); tip.className = 'ghost-tip'; ghost.appendChild(tip);
         world.appendChild(ghost);
       }
-      const w = toWorld(e.clientX, e.clientY);
-      ghost.style.left = (w.x - grab.x) + 'px'; ghost.style.top = (w.y - grab.y) + 'px';
+      const w = toWorld(e.clientX, e.clientY), gx = w.x - grab.x, gy = w.y - grab.y;
+      ghost.style.left = gx + 'px'; ghost.style.top = gy + 'px';
+      const inside = insideOwn(gx, gy);
+      ghost.classList.toggle('dup', inside);
+      tip.textContent = inside ? 'Duplicate here' : 'New crop frame';
+      tip.style.transform = `scale(${1 / zoom})`;
     }, async e => {
       if (ghost) {
-        const w = toWorld(e.clientX, e.clientY);
+        const w = toWorld(e.clientX, e.clientY), gx = Math.round(w.x - grab.x), gy = Math.round(w.y - grab.y);
         ghost.remove();
-        await createCrop(F, el, Math.round(w.x - grab.x), Math.round(w.y - grab.y));
+        if (insideOwn(gx, gy)) await duplicateAt(F, el, gx - F.meta.x + F.size.fx, gy - F.meta.y + F.size.fy);
+        else await createCrop(F, el, gx, gy);
       } else {
         if (F !== act) await activate(F);
         select(deep); revealInTree(deep);
       }
     }, 'copy', F);
+  }
+
+  // the copy sits next to the original (so it keeps its styling) but is placed where you dropped it,
+  // without pushing the rest of the page around
+  async function duplicateAt(F, el, x, y) {
+    if (F !== act) await activate(F);
+    await save();
+    const win = F.doc.defaultView;
+    let cb = el.parentElement;
+    while (cb && cb !== F.doc.documentElement) { const cs = win.getComputedStyle(cb); if (cs.position !== 'static' || cs.transform !== 'none') break; cb = cb.parentElement; }
+    let ox = 0, oy = 0;
+    if (cb && cb !== F.doc.documentElement) { const cr = cb.getBoundingClientRect(); ox = cr.left + cb.clientLeft - cb.scrollLeft; oy = cr.top + cb.clientTop - cb.scrollTop; }
+    const rr = el.getBoundingClientRect();
+    const css = `position: absolute; left: ${Math.round(x - ox)}px; top: ${Math.round(y - oy)}px; width: ${Math.round(rr.width * 100) / 100}px; margin: 0; box-sizing: border-box`;
+    const r = await api('/api/structure', { frame: F.id, op: 'duplicate', paths: [pathOf(el)], styles: [css] });
+    setHistory(r);
+    if (r.errors && r.errors.length) { toast('err', 'Couldn’t duplicate', r.errors); return; }
+    reloadFrame(F, captureState((r.created || []).map(uid => ({ uid }))));
   }
 
   async function createCrop(F, el, x, y) {
@@ -653,7 +786,7 @@
     const box = $('#inspector'); box.innerHTML = '';
     if (!act || !doc) { box.innerHTML = `<div class="empty">Capture a page with the Ripple Capture button in your browser.</div>`; return; }
     if (!selection.length) {
-      box.innerHTML = `<div class="empty">Select a layer in the tree or click a frame.<br>Keys: 1 Component · 2 PNG · 3 Vector · 4 Text · 5 Skip · 0 None<br>⌥ drag an element out to make a crop · right-click for more<br>⌘D duplicate · ⌫ delete · ⇧⌘H hide · ⌘Z undo</div>`;
+      box.innerHTML = `<div class="empty">Select a layer in the tree or click a frame.<br>Keys: 1 Component · 2 PNG · 3 Vector · 4 Text · 5 Skip · 0 None<br>Double-click words to edit them · ⌘-click picks the deepest layer<br>⌥ drag to duplicate, out of the frame to crop · right-click for more<br>All the Figma keys work: ⌃⇧? shows them</div>`;
       return;
     }
     const el = selection[selection.length - 1];
@@ -676,6 +809,12 @@
     const cur = multi ? (new Set(selection.map(tagOf)).size === 1 ? tagOf(el) : null) : tagOf(el);
     ['', ...TAGS].forEach(t => { const b = document.createElement('button'); b.textContent = TAG_LABEL[t]; if (cur === t) b.className = 'on'; b.onclick = () => setTag(selection, t); seg.appendChild(b); });
     box.append(field('Tag', seg));
+    if (!multi && isTextLeaf(el)) {
+      const ta = document.createElement('textarea'); ta.rows = Math.min(4, Math.max(1, el.innerText.split('\n').length)); ta.value = el.innerText.replace(/\n+$/, '');
+      ta.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ta.blur(); } };
+      ta.onchange = () => { if (ta.value !== el.innerText.replace(/\n+$/, '')) setTextOf(act, el, ta.value); };
+      box.append(field('Text', ta));
+    }
     if (!multi) box.append(field('Name', input(el.getAttribute('data-ae-name'), v => { setAttr(el, 'data-ae-name', slug(v)); renderTree(); renderInspector(); drawOverlay(); updateActions(); }, { placeholder: aeName(el).split('-').pop() })));
     const preset = el.getAttribute('data-ae-preset') || '';
     box.append(field('Preset', selectBox(PRESETS.map(p => [p, p || 'None']), preset, v => setPreset(selection, v))));
@@ -711,24 +850,37 @@
   }
 
   // ---------- menus ----------
-  function elementMenu(F) {
+  function selectLayerMenu(F, deep) {
+    if (!deep) return null;
+    const list = layersUnder(F, deep);
+    if (list.length < 2) return null;
+    return { label: 'Select layer', sub: list.map(n => ({ label: isFrame(n) ? act.meta.name + '  (frame)' : aeName(n) + (tagOf(n) ? '' : '  (untagged)'), check: selection.includes(n), action: () => { select(n); revealInTree(n); } })) };
+  }
+  function elementMenu(F, deep) {
     const els = selection.filter(e => !isFrame(e));
     const el = els[els.length - 1];
-    if (!el) return frameMenu(F);
+    if (!el) return frameMenu(F, deep);
     const cur = new Set(els.map(tagOf)).size === 1 ? tagOf(el) : null;
     const pre = new Set(els.map(e => e.getAttribute('data-ae-preset') || '')).size === 1 ? (el.getAttribute('data-ae-preset') || '') : null;
     const hidden = els.every(e => e.hasAttribute('data-ae-hidden'));
-    const parent = el.parentElement && el !== frameEl && el.parentElement !== doc.documentElement ? el.parentElement : null;
+    const parent = parentOf(el);
     return [
+      selectLayerMenu(F, deep),
       { label: 'Tag as', sub: ['component', 'png', 'vector', 'text', 'skip', ''].map(t => ({ label: TAG_LABEL[t], key: TAG_KEY[t], check: cur === t, action: () => setTag(els, t) })) },
       { label: 'Preset', sub: PRESETS.map(p => ({ label: p || 'None', check: pre === p, action: () => setPreset(els, p) })) },
-      { label: 'Rename', key: 'double-click', disabled: els.length > 1, action: renameSelected },
+      isTextLeaf(el) && els.length === 1 ? { label: 'Edit text', key: 'Enter', action: () => editText(el) } : null,
+      { label: 'Rename', key: '⌘R', disabled: els.length > 1, action: renameSelected },
       { sep: true },
-      { label: 'Make crop', key: '⌥ drag', disabled: els.length > 1, action: () => createCrop(F, el) },
+      { label: 'Copy', key: '⌘C', action: () => copyLayers() },
+      { label: 'Cut', key: '⌘X', action: () => copyLayers(true) },
+      { label: 'Paste after', key: '⌘V', disabled: !hasClip(), action: pasteLayers },
       { label: 'Duplicate', key: '⌘D', action: () => structure('duplicate') },
+      { label: 'Make crop', key: '⌥ drag out', disabled: els.length > 1, action: () => createCrop(F, el) },
+      { sep: true },
       { label: hidden ? 'Show' : 'Hide', key: '⇧⌘H', action: () => toggleHidden(els) },
+      { label: 'Select parent', key: '⇧Enter', disabled: !parent, action: () => { select(parent); revealInTree(parent); } },
+      { label: 'Select children', key: 'Enter', disabled: !kids(el).length, action: selectChildren },
       { label: 'Delete', key: '⌫', danger: true, action: () => structure('delete') },
-      { label: 'Select parent', disabled: !parent, action: () => { select(parent); revealInTree(parent); } },
       { sep: true },
       { label: 'Export as Vector', action: () => runAction('vector') },
       { label: 'Vector + Motion', action: () => runAction('vector-motion') },
@@ -736,9 +888,12 @@
       { label: 'Export as Comp', action: () => runAction('comp') },
     ];
   }
-  function frameMenu(F) {
+  const hasClip = () => { if (clip) return true; try { return !!localStorage.getItem('rippleae-clip'); } catch (e) { return false; } };
+  function frameMenu(F, deep) {
     return [
       { head: F.meta.name + (F.meta.kind === 'crop' ? ' · crop' : '') },
+      deep ? selectLayerMenu(F, deep) : null,
+      deep && hasClip() ? { label: 'Paste', key: '⌘V', action: () => { select(F.frameEl); pasteLayers(); } } : null,
       { label: 'Build this frame', action: async () => { await activate(F); runAction('build'); } },
       { sep: true },
       { label: 'Rename frame…', key: 'double-click', action: () => renameFrame(F) },
@@ -756,6 +911,8 @@
       { sep: true },
       { label: 'New project…', action: newProject },
       { label: 'Import .ripple file…', action: () => $('#importFile').click() },
+      { sep: true },
+      { label: 'Keyboard shortcuts', key: '⌃⇧?', action: showShortcuts },
     ];
   }
 
@@ -889,7 +1046,7 @@
     els.forEach(el => { setAttr(el, 'data-ae-hidden', hide ? '1' : null); if (tagOf(el)) ensureUid(el); });
     renderTree(); renderInspector(); drawOverlay(); updateActions();
   }
-  async function structure(op) {
+  async function structure(op, quiet) {
     const els = selection.filter(el => !isFrame(el));
     if (!els.length || !act) return;
     await save();
@@ -897,7 +1054,7 @@
     setHistory(r);
     if (r.errors && r.errors.length) toast('err', op === 'delete' ? 'Couldn’t delete' : 'Couldn’t duplicate', r.errors);
     reloadFrame(act, captureState(op === 'duplicate' && r.created ? r.created.map(uid => ({ uid })) : []));
-    toast('', op === 'delete' ? `Deleted ${els.length} layer${els.length === 1 ? '' : 's'}` : `Duplicated ${els.length} layer${els.length === 1 ? '' : 's'}`, ['⌘Z to undo'], 2500);
+    toast('', op === 'delete' ? `${quiet ? 'Cut' : 'Deleted'} ${els.length} layer${els.length === 1 ? '' : 's'}` : `Duplicated ${els.length} layer${els.length === 1 ? '' : 's'}`, ['⌘Z to undo'], 2500);
   }
   async function history(op) {
     if (!act) return;
@@ -914,28 +1071,112 @@
   $('#undoBtn').onclick = () => history('undo');
   $('#redoBtn').onclick = () => history('redo');
 
+  // ---------- moving the selection around the layer tree (Figma keys) ----------
+  function parentOf(el) { if (!el || isFrame(el)) return null; const p = el.parentElement; return p && p !== doc.documentElement ? p : null; }
+  function selectChildren() {
+    const el = selection[selection.length - 1]; if (!el) return;
+    const ch = kids(el); if (!ch.length) return;
+    open.add(el); selection = ch; anchorSel = ch[ch.length - 1];
+    renderTree(); renderInspector(); drawOverlay(); updateActions();
+  }
+  function selectSibling(dir) {
+    const el = selection[selection.length - 1]; if (!el || isFrame(el)) return;
+    const sib = kids(el.parentElement); if (sib.length < 2) return;
+    const n = sib[(sib.indexOf(el) + dir + sib.length) % sib.length];
+    select(n); revealInTree(n);
+  }
+  function selectAll() {
+    if (!act || !frameEl) return;
+    const el = selection[selection.length - 1];
+    const level = el && !isFrame(el) ? kids(el.parentElement) : kids(frameEl);
+    selection = level; anchorSel = level[level.length - 1];
+    renderTree(); renderInspector(); drawOverlay(); updateActions();
+  }
+  function zoomToSelection() {
+    const els = selection.filter(e => !isFrame(e));
+    if (!els.length || !act) return fitFrame(act);
+    const rs = els.map(e => e.getBoundingClientRect());
+    const x1 = Math.min(...rs.map(r => r.left)), y1 = Math.min(...rs.map(r => r.top)), x2 = Math.max(...rs.map(r => r.right)), y2 = Math.max(...rs.map(r => r.bottom));
+    fitTo([{ x: act.meta.x + x1 - act.size.fx, y: act.meta.y + y1 - act.size.fy, w: x2 - x1, h: y2 - y1 }], 4);
+  }
+
+  const SHORTCUTS = [
+    ['Select', [['Click', 'Select a layer'], ['⌘ Click', 'Select the deepest layer under the cursor'], ['Double-click', 'Go one level in · edit text'], ['⇧ Click', 'Add to selection'], ['Right-click › Select layer', 'Pick any layer under the cursor'], ['Enter', 'Select children · edit text'], ['⇧Enter or \\', 'Select parent'], ['Tab / ⇧Tab', 'Next / previous layer'], ['⌘A', 'Select all at this level'], ['Esc', 'Deselect · stop editing']]],
+    ['Edit', [['⌘C / ⌘X / ⌘V', 'Copy, cut, paste after the selection'], ['⌘D', 'Duplicate'], ['⌥ Drag', 'Duplicate where you drop it'], ['⌥ Drag out of the frame', 'Make it its own crop frame'], ['⌫', 'Delete'], ['⌘R', 'Rename'], ['⇧⌘H', 'Hide / show'], ['⌘Z / ⇧⌘Z', 'Undo / redo']]],
+    ['Tag', [['1 2 3 4 5', 'Component, PNG, Vector, Text, Skip'], ['0', 'Remove tag']]],
+    ['View', [['Space Drag', 'Pan'], ['⌘ Scroll · ⌘+ / ⌘−', 'Zoom'], ['⇧1', 'Zoom to fit'], ['⇧2', 'Zoom to selection'], ['⇧0', 'Zoom to 100%'], ['⌃⇧?', 'These shortcuts']]],
+  ];
+  function showShortcuts() {
+    modal((m, close) => {
+      m.classList.add('shortcuts');
+      m.innerHTML = '<h4>Keyboard shortcuts</h4><div class="sc-grid"></div><div class="row-btns"><button class="btn primary">Done</button></div>';
+      const g = m.querySelector('.sc-grid');
+      for (const [title, rows] of SHORTCUTS) {
+        const col = document.createElement('div'); col.className = 'sc-col';
+        col.innerHTML = '<div class="sc-title"></div>'; col.firstChild.textContent = title;
+        for (const [k, d] of rows) { const r = document.createElement('div'); r.className = 'sc-row'; r.innerHTML = '<span class="sc-d"></span><kbd></kbd>'; r.firstChild.textContent = d; r.lastChild.textContent = k; col.appendChild(r); }
+        g.appendChild(col);
+      }
+      m.querySelector('.primary').onclick = () => close(true);
+    });
+  }
+
+  // ⌘C / ⌘X / ⌘V: handled on the key, and on the copy/cut/paste events in case the app menu takes the key first
+  let clipKeyAt = 0;
+  const typingIn = t => t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
+  function onClipEvent(ev) {
+    if (editing || typingIn(ev.target) || document.querySelector('.modal-bg')) return;
+    if (Date.now() - clipKeyAt < 400) { ev.preventDefault(); return; }
+    if (ev.type === 'paste') { ev.preventDefault(); pasteLayers(); return; }
+    const els = selection.filter(el => !isFrame(el));
+    if (!els.length) return;
+    ev.preventDefault();
+    if (ev.clipboardData) ev.clipboardData.setData('text/plain', els.map(el => el.innerText.trim()).filter(Boolean).join('\n'));
+    copyLayers(ev.type === 'cut');
+  }
+  function bindClip(d) { ['copy', 'cut', 'paste'].forEach(t => d.addEventListener(t, onClipEvent, true)); }
+  bindClip(document);
+
   function onKey(ev) {
     const t = ev.target;
-    if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || t.isContentEditable) && t.ownerDocument === document) return;
+    if (editing) {
+      if (ev.key === 'Escape') { ev.preventDefault(); cancelText(); }
+      else if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); commitText(); }
+      return;                                   // everything else (⌘C, ⌘A, arrows…) works as normal text editing
+    }
+    if (typingIn(t)) return;
     if (document.querySelector('.modal-bg')) return;
     const mod = ev.metaKey || ev.ctrlKey, k = ev.key.toLowerCase();
     if (ev.key === 'Escape') { closeMenu(); if (selection.length) select(null); return; }
     if (ev.key === ' ' && !mod) { ev.preventDefault(); if (!spaceDown) { spaceDown = true; canvas.classList.add('space'); } return; }
+    if ((ev.key === '?' || (ev.code === 'Slash' && ev.shiftKey)) && (ev.ctrlKey || !mod)) { ev.preventDefault(); showShortcuts(); return; }
+    if (mod && !ev.shiftKey && !ev.altKey && (k === 'c' || k === 'x')) { if (selection.some(e => !isFrame(e))) { ev.preventDefault(); clipKeyAt = Date.now(); copyLayers(k === 'x'); } return; }
+    if (mod && !ev.shiftKey && !ev.altKey && k === 'v') { ev.preventDefault(); clipKeyAt = Date.now(); pasteLayers(); return; }
     if (mod && k === 's') { ev.preventDefault(); save(); return; }
     if (mod && k === 'z') { ev.preventDefault(); history(ev.shiftKey ? 'redo' : 'undo'); return; }
     if (mod && k === 'y') { ev.preventDefault(); history('redo'); return; }
     if (mod && k === 'd') { ev.preventDefault(); structure('duplicate'); return; }
+    if (mod && k === 'r') { ev.preventDefault(); renameSelected(); return; }
+    if (mod && k === 'a') { ev.preventDefault(); selectAll(); return; }
     if (mod && (k === '=' || k === '+')) { ev.preventDefault(); $('#zoomIn').click(); return; }
     if (mod && k === '-') { ev.preventDefault(); $('#zoomOut').click(); return; }
+    if (mod && k === '0') { ev.preventDefault(); $('#zoomPct').click(); return; }
     if (mod && ev.shiftKey && k === 'h') { ev.preventDefault(); toggleHidden(selection); return; }
-    if (ev.shiftKey && !mod && (ev.code === 'Digit1')) { ev.preventDefault(); fitAll(); return; }
-    if (ev.shiftKey && !mod && (ev.code === 'Digit2')) { ev.preventDefault(); fitFrame(act); return; }
-    if (ev.shiftKey && !mod && (ev.code === 'Digit0')) { ev.preventDefault(); $('#zoomPct').click(); return; }
+    if (ev.shiftKey && !mod && ev.code === 'Digit1') { ev.preventDefault(); fitAll(); return; }
+    if (ev.shiftKey && !mod && ev.code === 'Digit2') { ev.preventDefault(); zoomToSelection(); return; }
+    if (ev.shiftKey && !mod && ev.code === 'Digit0') { ev.preventDefault(); $('#zoomPct').click(); return; }
     if (!mod && (ev.key === 'Backspace' || ev.key === 'Delete')) { ev.preventDefault(); structure('delete'); return; }
+    if (!mod && ev.key === 'Tab') { ev.preventDefault(); selectSibling(ev.shiftKey ? -1 : 1); return; }
+    if (!mod && (ev.key === '\\' || (ev.key === 'Enter' && ev.shiftKey))) { ev.preventDefault(); const p = parentOf(selection[selection.length - 1]); if (p) { select(p); revealInTree(p); } return; }
+    if (!mod && ev.key === 'Enter') {
+      ev.preventDefault();
+      const el = selection[selection.length - 1];
+      if (selection.length === 1 && isTextLeaf(el)) editText(el); else selectChildren();
+      return;
+    }
     if (!mod && !ev.altKey && !ev.shiftKey) {
       const keys = { '1': 'component', '2': 'png', '3': 'vector', '4': 'text', '5': 'skip', '0': '' };
       if (keys[ev.key] !== undefined && selection.length) { setTag(selection, keys[ev.key]); ev.preventDefault(); }
-      if (ev.key === 'Enter' && selection.length === 1) { ev.preventDefault(); renameSelected(); }
     }
   }
   function onKeyUp(ev) { if (ev.key === ' ') { spaceDown = false; canvas.classList.remove('space'); } }
