@@ -196,3 +196,7 @@ main { position: absolute; top: 102px; left: 0; right: 0; bottom: 0; display: fl
 .sc-row { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; font-size: 12.5px; border-bottom: 1px solid rgba(255,255,255,.04); }
 .sc-row .sc-d { color: var(--dim); }
 .sc-row kbd { font: inherit; font-size: 11.5px; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 4px; padding: 0 6px; white-space: nowrap; }
+
+.update-btn { background: #2f7d4a; border: 1px solid #3a9a5c; color: #fff; border-radius: 6px; padding: 4px 11px; font-weight: 500; margin-right: 6px; }
+.update-btn:hover { background: #379257; }
+.update-btn.dl { background: var(--panel-2); border-color: var(--line); color: var(--dim); }

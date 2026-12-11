@@ -1206,5 +1206,18 @@
     setTimeout(poll, 1500);
   }
 
-  refresh().then(() => { updateActions(); renderInspector(); poll(); });
+  // updates: shown right in the window (the menu-bar icon can be hidden behind the notch)
+  async function pollUpdate() {
+    try {
+      const st = await api('/api/setup');
+      const u = st && st.update, b = $('#updateBtn');
+      if (u && u.status === 'ready') { b.hidden = false; b.className = 'update-btn'; b.disabled = false; b.textContent = `Update to ${u.version} · Restart`; b.title = 'Restarts Ripple on the new version. Your work is saved.'; }
+      else if (u && u.status === 'downloading') { b.hidden = false; b.className = 'update-btn dl'; b.disabled = true; b.textContent = `Downloading ${u.version}…`; }
+      else b.hidden = true;
+    } catch (e) {}
+    setTimeout(pollUpdate, 20000);
+  }
+  $('#updateBtn').onclick = async () => { await save(); $('#updateBtn').textContent = 'Restarting…'; api('/api/setup', { action: 'install-update' }); };
+
+  refresh().then(() => { updateActions(); renderInspector(); poll(); pollUpdate(); });
 })();

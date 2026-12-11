@@ -74,6 +74,29 @@ function buildMenu() {
 }
 function quit() { app.isQuitting = true; app.quit(); }
 
+// the menu bar at the top of the screen while Ripple's window is in front: updates live here too,
+// so they're reachable even when the menu-bar icon is hidden behind the notch
+function buildAppMenu() {
+  const u = updater ? updater.state : {};
+  const upd = u.status === 'ready' ? { label: `Restart to Update to ${u.version}`, click: () => { updater.install(true); quit(); } }
+    : { label: u.status === 'downloading' ? `Downloading Update ${u.version}…` : u.status === 'checking' ? 'Checking for Updates…' : 'Check for Updates…', enabled: u.status !== 'downloading' && u.status !== 'checking', click: () => updater.check() };
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { label: 'Ripple', submenu: [
+      { label: `Ripple ${app.getVersion()}`, enabled: false },
+      upd,
+      { type: 'separator' },
+      { label: 'Setup…', click: () => showWindow('setup') },
+      { type: 'separator' },
+      { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' },
+      { type: 'separator' },
+      { label: 'Quit Ripple', accelerator: 'Cmd+Q', click: quit },
+    ] },
+    { role: 'editMenu' },
+    { role: 'viewMenu' },
+    { role: 'windowMenu' },
+  ]));
+}
+
 // ---------------------------------------------------------------- setup
 async function runSetup({ interactive }) {
   const res = RES();
@@ -116,6 +139,8 @@ const setupApi = {
       if (b) { clipboard.writeText(b.url); execFile('open', ['-a', b.app]); }
     }
     else if (action === 'open-ae') { const i = setup.aeInstalls()[0]; if (i) execFile('open', ['-a', path.join(i.dir, fs.readdirSync(i.dir).find(n => /\.app$/.test(n)) || '')]); }
+    else if (action === 'check-update') { if (updater) { if (updater.state.status === 'current' || updater.state.status === 'error') updater.state.status = 'idle'; await updater.check(); } }
+    else if (action === 'install-update') { if (updater && updater.state.status === 'ready') { updater.install(true); setTimeout(quit, 300); } }
     else if (action === 'done') { setup.writeState(Object.assign(setup.readState(), { onboarded: true })); }
     else if (action === 'open-example') {
       const ex = path.join(RES(), 'examples', 'dashboard.html');
@@ -198,7 +223,8 @@ app.whenReady().then(async () => {
     buildMenu();
   }, 5000);
 
-  updater = createUpdater({ app, onState: buildMenu });
+  updater = createUpdater({ app, onState: () => { buildMenu(); buildAppMenu(); } });
+  buildAppMenu();
   setTimeout(() => updater.check(), 8000);
   setInterval(() => updater.check(), 6 * 3600e3);
 });
