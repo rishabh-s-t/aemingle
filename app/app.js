@@ -1016,11 +1016,11 @@
   }
   function trackJob(id, t, action) {
     const status = document.createElement('div'); status.style.marginTop = '6px'; status.style.color = 'var(--dim)';
-    const ae = info && info.ae;
-    status.textContent = !(ae && ae.connected) ? 'Ready. Open After Effects and it comes in by itself.'
-      : ae.saved === false ? 'Waiting: save your After Effects project and it will import (images go next to the .aep).'
-      : 'Waiting for After Effects…';
+    status.textContent = 'Sent. Waiting for After Effects…';
     t.appendChild(status);
+    const more = document.createElement('button'); more.className = 'tbtn'; more.textContent = 'What’s happening?'; more.hidden = true;
+    more.onclick = () => showDiagnostics();
+    t.appendChild(more);
     let n = 0;
     const tick = async () => {
       const jobs = await api('/api/jobs');
@@ -1029,15 +1029,64 @@
         t.className = 'toast ok';
         t.querySelector('b').textContent = 'Done in After Effects ✓';
         status.textContent = (j.log || '').trim();
+        more.hidden = true;
         if (action === 'build' || action === 'empty') api('/api/focus-ae', {});
         setTimeout(() => t.remove(), 9000);
         return;
       }
-      if (j && j.state === 'failed') { t.className = 'toast err'; status.textContent = 'After Effects: ' + (j.error || 'failed'); return; }
-      if (++n < 600) setTimeout(tick, 1000);
+      if (j && j.state === 'failed') { t.className = 'toast err'; status.textContent = 'After Effects: ' + (j.error || 'failed'); more.hidden = false; return; }
+      // still waiting: say why, from what Ripple knows about After Effects
+      if (n >= 2 && n % 2 === 0) {
+        const st = await api('/api/setup').catch(() => null);
+        const d = st && st.aeLink;
+        if (d) {
+          status.textContent = d.reason || (d.heartbeatAge !== null && d.heartbeatAge < 6000 ? 'After Effects is listening: it should come in any second…' : 'Waiting for After Effects…');
+          if (n >= 6) more.hidden = false;
+          if (d.automation === 'denied') { t.className = 'toast warn'; more.hidden = false; }
+        } else if (n >= 6) { status.textContent = 'Still waiting for After Effects.'; more.hidden = false; }
+      }
+      if (++n < 900) setTimeout(tick, 1000);
     };
     tick();
   }
+
+  // ---------- After Effects connection: what's going on, and the log ----------
+  async function showDiagnostics() {
+    const load = () => api('/api/setup', { action: 'log' });
+    let st = await load();
+    modal((m, close) => {
+      m.classList.add('diag');
+      const render = () => {
+        const d = st.aeLink || {};
+        const sec = ms => ms == null ? 'never' : ms < 1500 ? 'just now' : Math.round(ms / 1000) + ' s ago';
+        const rows = [
+          ['After Effects open', d.running ? 'Yes' : 'No', d.running],
+          ['Ripple engine in After Effects', d.heartbeatAge == null ? 'Not started' : `Last checked ${sec(d.heartbeatAge)}` + (d.engine ? ` · v${d.engine}` : ''), d.heartbeatAge != null && d.heartbeatAge < 6000],
+          ['Engine up to date', d.engine ? (d.engine === d.engineExpected ? 'Yes' : `AE has ${d.engine}, Ripple ships ${d.engineExpected}: restart After Effects`) : '—', !d.engine || d.engine === d.engineExpected],
+          ['Project saved', d.saved == null ? '—' : d.saved ? 'Yes' + (d.project ? ` (${d.project})` : '') : 'No: save it so images have a home', d.saved !== false],
+          ['Scripts may write files (AE setting)', st.ae && st.ae.pref === 'on' ? 'On' : st.ae && st.ae.prefPending ? 'Turns on when After Effects quits' : st.ae && st.ae.pref === 'off' ? 'Off' : 'Unknown', !(st.ae && st.ae.pref === 'off')],
+          ['Ripple may control After Effects', d.automation === 'denied' ? 'Not allowed' : d.automation === 'allowed' ? 'Allowed' : 'Not asked yet', d.automation !== 'denied'],
+          ['Jobs waiting', d.waiting ? `${d.waiting} (oldest ${Math.round(d.oldestWaiting / 1000)} s)` : 'None', !d.waiting || d.oldestWaiting < 8000],
+        ];
+        m.innerHTML = `<h4>After Effects connection</h4><p class="diag-reason"></p><div class="diag-rows"></div><div class="diag-log-head">Log <span>newest at the bottom</span></div><pre class="diag-log"></pre>
+          <div class="row-btns"><button class="btn" data-a="copy">Copy log</button><button class="btn" data-a="reveal">Show log file</button>${d.automation === 'denied' ? '<button class="btn" data-a="auto">Open Automation settings</button>' : ''}<span style="flex:1"></span><button class="btn" data-a="kick">Reconnect After Effects</button><button class="btn primary" data-a="close">Done</button></div>`;
+        m.querySelector('.diag-reason').textContent = d.reason || (d.heartbeatAge != null && d.heartbeatAge < 6000 ? 'Connected: After Effects is checking for jobs.' : '');
+        const box = m.querySelector('.diag-rows');
+        for (const [k, v, ok] of rows) { const r = document.createElement('div'); r.className = 'diag-row' + (ok ? '' : ' bad'); r.innerHTML = '<span class="dot"></span><span class="k"></span><span class="v"></span>'; r.querySelector('.k').textContent = k; r.querySelector('.v').textContent = v; box.appendChild(r); }
+        const pre = m.querySelector('.diag-log'); pre.textContent = (st.log || []).join('\n') || 'Nothing logged yet.'; pre.scrollTop = pre.scrollHeight;
+        m.querySelector('[data-a="close"]').onclick = () => close(true);
+        m.querySelector('[data-a="copy"]').onclick = async e => { try { await navigator.clipboard.writeText((st.log || []).join('\n')); e.target.textContent = 'Copied'; } catch (er) {} };
+        m.querySelector('[data-a="reveal"]').onclick = () => api('/api/setup', { action: 'reveal-log' });
+        const au = m.querySelector('[data-a="auto"]'); if (au) au.onclick = () => api('/api/setup', { action: 'automation-settings' });
+        m.querySelector('[data-a="kick"]').onclick = async e => { e.target.textContent = 'Reconnecting…'; e.target.disabled = true; await api('/api/setup', { action: 'kick-ae' }); st = await load(); render(); };
+      };
+      render();
+      const iv = setInterval(async () => { if (!document.body.contains(m)) return clearInterval(iv); const sel = window.getSelection(); if (sel && String(sel)) return; st = await load(); if (!m.querySelector('[data-a="kick"]:disabled')) render(); }, 3000);
+    });
+  }
+  $('#aeStatus').onclick = showDiagnostics;
+  $('#aeStatus').style.cursor = 'pointer';
+
   document.querySelectorAll('.act').forEach(b => b.onclick = () => runAction(b.dataset.action, b));
 
   // ---------- hide / duplicate / delete / undo ----------
@@ -1202,8 +1251,8 @@
       const s = $('#aeStatus');
       const on = !!(i.ae && i.ae.connected), saved = !i.ae || i.ae.saved !== false;
       s.classList.toggle('on', on && saved);
-      s.textContent = !on ? 'After Effects not open' : saved ? 'After Effects connected' : 'Save your After Effects project';
-      s.title = !on ? 'Open After Effects. Ripple connects to it by itself.' : saved ? 'Ripple is connected to After Effects' : 'Jobs wait until the project is saved: images are stored in ripple-assets next to the .aep';
+      s.textContent = !on ? 'After Effects not connected' : saved ? 'After Effects connected' : 'Save your After Effects project';
+      s.title = !on ? 'Click to see what’s going on' : saved ? 'Ripple is connected to After Effects' : 'Jobs wait until the project is saved: images are stored in ripple-assets next to the .aep';
     } catch (e) {}
     setTimeout(poll, 1500);
   }

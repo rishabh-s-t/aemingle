@@ -200,3 +200,16 @@ main { position: absolute; top: 102px; left: 0; right: 0; bottom: 0; display: fl
 .update-btn { background: #2f7d4a; border: 1px solid #3a9a5c; color: #fff; border-radius: 6px; padding: 4px 11px; font-weight: 500; margin-right: 6px; }
 .update-btn:hover { background: #379257; }
 .update-btn.dl { background: var(--panel-2); border-color: var(--line); color: var(--dim); }
+
+.modal.diag { width: 720px; max-width: 94vw; }
+.diag-reason { color: var(--text) !important; min-height: 1em; }
+.diag-rows { display: grid; gap: 2px; margin-bottom: 12px; }
+.diag-row { display: grid; grid-template-columns: 14px 250px 1fr; align-items: center; gap: 8px; padding: 4px 0; font-size: 12.5px; border-bottom: 1px solid rgba(255,255,255,.04); }
+.diag-row .dot { width: 8px; height: 8px; border-radius: 50%; background: #3fb96d; }
+.diag-row.bad .dot { background: #e0a030; }
+.diag-row .k { color: var(--dim); }
+.diag-log-head { color: var(--faint); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 4px; }
+.diag-log-head span { text-transform: none; letter-spacing: 0; margin-left: 6px; }
+.diag-log { background: #141518; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; height: 220px; overflow: auto; font: 11px/1.5 ui-monospace, Menlo, monospace; color: #c9cad0; white-space: pre-wrap; margin: 0 0 14px; user-select: text; }
+.ae-status { cursor: pointer; }
+.ae-status:hover { color: var(--text); }

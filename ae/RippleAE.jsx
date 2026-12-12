@@ -5,7 +5,7 @@
 
 (function (thisObj) {
     var R = $.global.RippleAE = $.global.RippleAE || {};
-    R.version = "2.1.0";
+    R.version = "2.2.0";
     R.home = R.home || (Folder.userData.fsName + "/RippleAE");
     R.IMPORT_FOLDER = "HTML Imports";
 
@@ -13,7 +13,7 @@
     // 8 blue, 9 green, 10 purple, 11 orange, 12 brown, 13 fuchsia, 14 cyan, 15 sandstone, 16 dark green
     var LABELS = [8, 9, 11, 10, 14, 13, 6, 3, 2, 7, 4, 12, 5, 15, 16, 1];
     var NEUTRAL = 0;
-    var ACTION_NAMES = { build: "Build Entire Comp", vector: "Export as Vector", "vector-motion": "Export as Vector + Motion", raster: "Export as Raster", comp: "Export as Comp" };
+    var ACTION_NAMES = { build: "Build Entire Comp", empty: "Build Empty Comp", vector: "Export as Vector", "vector-motion": "Export as Vector + Motion", raster: "Export as Raster", comp: "Export as Comp" };
 
     // ------------------------------------------------------------------ small helpers
     function now() { return new Date().getTime(); }
@@ -30,7 +30,21 @@
         for (var i = 1; i <= group.numProperties; i++) if (hasKeys(group.property(i))) return true;
         return false;
     }
+    // a log file both sides can read: ~/Library/Application Support/RippleAE/ae-log.txt
+    function stamp() { var d = new Date(); function p(n) { return (n < 10 ? "0" : "") + n; } return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds()); }
+    R.fileLog = function (msg) {
+        try {
+            var f = new File(R.home + "/ae-log.txt");
+            ensureFolder(R.home);
+            f.encoding = "UTF-8";
+            if (f.exists && f.length > 400000) {           // keep it small: drop the older half
+                if (f.open("r")) { var all = f.read(); f.close(); if (f.open("w")) { f.write(all.substring(all.length - 200000)); f.close(); } }
+            }
+            if (f.open("a")) { f.writeln(stamp() + "  AE  " + msg); f.close(); }
+        } catch (e) {}
+    };
     R.log = function (msg) {
+        R.fileLog(msg);
         R.lines = R.lines || [];
         R.lines.unshift(msg);
         if (R.lines.length > 60) R.lines.length = 60;
@@ -773,6 +787,8 @@
         if (!R.saved()) return { ok: false, waiting: true, message: "Save the project first; the job is still waiting in the inbox." };
         var id = folder.name.replace(/^job-/, "");
         var job = readJSON(new File(folder.fsName + "/job.json"));
+        R.fileLog("Taking job " + id + " (" + (ACTION_NAMES[job.action] || job.action) + ", frame \"" + (job.frame && job.frame.name) + "\", active comp: " + (app.project.activeItem ? "\"" + app.project.activeItem.name + "\"" : "none") + ")");
+        R.lastJob = { id: id, at: now() };
         app.beginUndoGroup("Ripple: " + (ACTION_NAMES[job.action] || job.action));
         var msg, ok = true;
         try {
@@ -785,37 +801,69 @@
         }
         writeText(new File(folder.fsName + (ok ? "/result.txt" : "/error.txt")), msg);
         folder.rename((ok ? "done-" : "failed-") + id);
-        R.log((ok ? "OK  " : "FAILED  ") + msg.split("\n")[0]);
+        R.log((ok ? "OK  " : "FAILED  ") + id + "  " + msg.replace(/\n/g, " | "));
+        R.lastJob.ok = ok;
         return { ok: ok, message: msg };
     };
     R.saved = function () { return !!app.project.file; };
     R.setStatus = function (txt) { if (R.ui && R.ui.status) try { R.ui.status.text = txt; } catch (e) {} };
-    R.poll = function () {
+    R.heartbeat = function (pending) {
         var saved = R.saved();
-        writeText(new File(R.home + "/ae-heartbeat.json"), "{\"t\":" + now() + ",\"auto\":" + (R.auto ? "true" : "false") + ",\"saved\":" + (saved ? "true" : "false") + ",\"v\":\"" + R.version + "\"}");
-        if (R.busy) return;
-        var jobs = R.pendingJobs();
-        if (!jobs.length) { if (saved) R.setStatus(R.watchText); return; }
-        if (!saved) {
-            // jobs wait in the inbox until the project has a home for its images: ask once per job
-            R.setStatus("Save your project (File > Save) to receive " + jobs.length + " waiting job" + (jobs.length === 1 ? "" : "s") + ". Images are stored next to it.");
-            R.asked = R.asked || {};
-            if (R.asked[jobs[0].name]) return;
-            R.asked[jobs[0].name] = true;
-            R.busy = true;
-            try {
-                if (confirm("Ripple has a comp ready.\n\nSave this project to bring it in? Ripple keeps its images in a folder next to the project file.")) app.project.saveWithDialog();
-            } catch (eS) {} finally { R.busy = false; }
-            if (!R.saved()) return;
+        var proj = ""; try { proj = app.project.file ? app.project.file.name : ""; } catch (e0) {}
+        writeText(new File(R.home + "/ae-heartbeat.json"), "{\"t\":" + now() + ",\"auto\":" + (R.auto ? "true" : "false") + ",\"saved\":" + (saved ? "true" : "false") +
+            ",\"v\":\"" + R.version + "\",\"busy\":" + (R.busy ? "true" : "false") + ",\"busySince\":" + (R.busySince || 0) + ",\"pending\":" + (pending || 0) +
+            ",\"waitingForSave\":" + (R.waitingForSave ? "true" : "false") + ",\"project\":\"" + proj.replace(/["\\]/g, "") + "\",\"pid\":\"" + (R.loadedBy || "") + "\"}");
+    };
+    function setBusy(on) { R.busy = on; R.busySince = on ? now() : 0; }
+    R.poll = function () {
+        try {
+            var jobs = R.pendingJobs();
+            // a dialog or job that never finished must not stop jobs forever
+            if (R.busy && R.busySince && now() - R.busySince > 180000) { R.fileLog("Was busy for 3 minutes: carrying on"); setBusy(false); }
+            R.heartbeat(jobs.length);
+            if (R.busy) return;
+            var saved = R.saved();
+            if (!jobs.length) { R.waitingForSave = false; if (saved) R.setStatus(R.watchText); return; }
+            if (!saved) {
+                // jobs wait in the inbox until the project has a home for its images: ask once per job
+                R.waitingForSave = true;
+                R.setStatus("Save your project (File > Save) to receive " + jobs.length + " waiting job" + (jobs.length === 1 ? "" : "s") + ". Images are stored next to it.");
+                R.asked = R.asked || {};
+                if (R.asked[jobs[0].name]) return;
+                R.asked[jobs[0].name] = true;
+                R.fileLog("Job waiting: the project isn't saved yet, asking to save");
+                setBusy(true);
+                try {
+                    if (confirm("Ripple has a comp ready.\n\nSave this project to bring it in? Ripple keeps its images in a folder next to the project file.")) app.project.saveWithDialog();
+                } catch (eS) {} finally { setBusy(false); }
+                if (!R.saved()) { R.fileLog("Project still not saved: job keeps waiting"); return; }
+            }
+            R.waitingForSave = false;
+            R.setStatus(R.watchText);
+            setBusy(true);
+            R.heartbeat(jobs.length);
+            try { R.processJob(jobs[0]); } catch (e) { R.log("FAILED  " + jobs[0].name + "  " + e.toString() + (e.line ? " (line " + e.line + ")" : "")); try { jobs[0].rename("failed-" + jobs[0].name.replace(/^job-/, "")); } catch (e3) {} } finally { setBusy(false); }
+            R.heartbeat(R.pendingJobs().length);
+        } catch (eP) {
+            setBusy(false);
+            R.fileLog("Error while checking for jobs: " + eP.toString() + (eP.line ? " (line " + eP.line + ")" : ""));
         }
-        R.setStatus(R.watchText);
-        R.busy = true;
-        try { R.processJob(jobs[0]); } catch (e) { R.log("FAILED  " + e.toString()); } finally { R.busy = false; }
+    };
+    // Ripple wakes the engine up directly when After Effects stopped checking (asleep in the background, task dropped)
+    R.kick = function (why) {
+        R.fileLog("Woken up by Ripple" + (why ? " (" + why + ")" : "") + (R.taskId ? "" : ": checking for jobs had stopped, restarting it"));
+        if (!R.auto || !R.taskId) R.setAuto(true);
+        R.asked = {};
+        var guard = 0;
+        while (guard++ < 10) { var n = R.pendingJobs().length; if (!n) break; R.poll(); if (R.busy || R.waitingForSave || R.pendingJobs().length >= n) break; }
+        R.heartbeat(R.pendingJobs().length);
+        return "ok";
     };
     R.setAuto = function (on) {
         if (R.taskId) { try { app.cancelTask(R.taskId); } catch (e) {} R.taskId = null; }
         R.auto = !!on;
         if (on) R.taskId = app.scheduleTask("$.global.RippleAE.poll()", 1500, true);
+        R.fileLog("Auto-receive " + (on ? "on" : "off") + " (engine " + R.version + ")");
         try { app.settings.saveSetting("RippleAE", "auto", on ? "1" : "0"); } catch (e2) {}
     };
 

@@ -36,7 +36,7 @@
       "icon": "build/icon.png",
       "identity": null,
       "hardenedRuntime": false,
-      "extendInfo": { "LSUIElement": true }
+      "extendInfo": { "LSUIElement": true, "NSAppleEventsUsageDescription": "Ripple sends your layers into After Effects when it stops checking for them on its own." }
     }
   }
 }

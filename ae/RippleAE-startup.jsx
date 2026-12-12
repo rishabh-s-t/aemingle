@@ -10,6 +10,8 @@
         $.evalFile(panel);
         var R = $.global.RippleAE;
         delete R.noUI;
+        R.loadedBy = "startup";
+        R.fileLog("Engine loaded when After Effects started");
         R.setAuto(true);
     } catch (e) {}
 })();

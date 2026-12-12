@@ -13,10 +13,11 @@ app.setAsDefaultProtocolClient('ripple-ae');
 
 const setup = require('./setup');
 const { createUpdater } = require('./updater');
+const { createAeLink } = require('./aelink');
 const exporter = require('../src/exporter');
 const { start, focusAfterEffects } = require('../src/server');
 
-let win = null, tray = null, server = null, updater = null;
+let win = null, tray = null, server = null, updater = null, aeLink = null;
 let ext = { version: null, seenAt: 0 };
 let extInfo = { dir: setup.EXT_DIR, version: null, changed: false };
 let aeState = { installs: [], pendingAdmin: [], pref: 'unknown', prefPending: false };
@@ -128,6 +129,7 @@ const setupApi = {
       loginItem: app.getLoginItemSettings().openAtLogin,
       onboarded: !!st.onboarded,
       update: updater ? updater.state : null,
+      aeLink: aeLink ? aeLink.diagnostics() : null,
     };
   },
   async run(action) {
@@ -141,6 +143,10 @@ const setupApi = {
     else if (action === 'open-ae') { const i = setup.aeInstalls()[0]; if (i) execFile('open', ['-a', path.join(i.dir, fs.readdirSync(i.dir).find(n => /\.app$/.test(n)) || '')]); }
     else if (action === 'check-update') { if (updater) { if (updater.state.status === 'current' || updater.state.status === 'error') updater.state.status = 'idle'; await updater.check(); } }
     else if (action === 'install-update') { if (updater && updater.state.status === 'ready') { updater.install(true); setTimeout(quit, 300); } }
+    else if (action === 'kick-ae') { if (aeLink) await aeLink.kick('Reconnect clicked'); }
+    else if (action === 'reveal-log') { if (aeLink) { try { fs.appendFileSync(aeLink.logFile, ''); } catch (e) {} shell.showItemInFolder(aeLink.logFile); } }
+    else if (action === 'log') { return Object.assign(await setupApi.status(), { log: aeLink ? aeLink.logTail(120) : [] }); }
+    else if (action === 'automation-settings') shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Automation');
     else if (action === 'done') { setup.writeState(Object.assign(setup.readState(), { onboarded: true })); }
     else if (action === 'open-example') {
       const ex = path.join(RES(), 'examples', 'dashboard.html');
@@ -222,6 +228,11 @@ app.whenReady().then(async () => {
     if (aeState.prefPending && !setup.aeRunning() && setup.enableScriptingPref()) { aeState.prefPending = false; aeState.pref = 'on'; }
     buildMenu();
   }, 5000);
+
+  let engineVersion = '';
+  try { engineVersion = (/R\.version = "([^"]+)"/.exec(fs.readFileSync(path.join(RES(), 'ae', 'RippleAE.jsx'), 'utf8')) || [])[1] || ''; } catch (e) {}
+  aeLink = createAeLink({ home: exporter.aeHome(), resources: RES(), aeRunning: setup.aeRunning, engineVersion });
+  aeLink.log(`Ripple ${app.getVersion()} started (engine ${engineVersion})`);
 
   updater = createUpdater({ app, onState: () => { buildMenu(); buildAppMenu(); } });
   buildAppMenu();
