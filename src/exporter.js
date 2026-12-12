@@ -117,8 +117,8 @@ class Job {
   unique(n) { const c = (this.used[n] || 0) + 1; this.used[n] = c; return c === 1 ? n : `${n}-${c}`; }
 
   async run() {
-    if (!['build', 'vector', 'vector-motion', 'raster', 'comp'].includes(this.action)) throw new Error('Unknown action ' + this.action);
-    if (this.action !== 'build' && !this.paths.length) throw new Error('Select at least one layer first.');
+    if (!['build', 'empty', 'vector', 'vector-motion', 'raster', 'comp'].includes(this.action)) throw new Error('Unknown action ' + this.action);
+    if (this.action !== 'build' && this.action !== 'empty' && !this.paths.length) throw new Error('Select at least one layer first.');
     const home = aeHome();
     this.tmp = path.join(home, 'inbox', 'tmp-' + this.id);
     fs.mkdirSync(path.join(this.tmp, 'assets'), { recursive: true });
@@ -145,7 +145,7 @@ class Job {
       // hidden layers (eye off in the panel) never render, even inside an isolated element
       await this.page.evaluate(() => document.querySelectorAll('[data-ae-hidden], [data-ae-hidden] *').forEach(e => e.style.setProperty('visibility', 'hidden', 'important')));
       await this.page.addScriptTag({ content: PAGEKIT });
-      const data = await this.page.evaluate(([a, p]) => window.AEKit.collect(a, p), [this.action, this.paths]);
+      const data = await this.page.evaluate(([a, p]) => window.AEKit.collect(a, p), [this.action === 'empty' ? 'build' : this.action, this.paths]);
       this.origin = { x: data.frame.ox, y: data.frame.oy };
       if (data.skippedHidden) this.warnings.push(`${data.skippedHidden} hidden layer${data.skippedHidden === 1 ? '' : 's'} in the selection skipped.`);
       await this.page.addStyleTag({ content: ISOLATE_CSS });
@@ -297,6 +297,10 @@ class Job {
     const needComps = new Set();
     const needComp = u => { while (u && !needComps.has(u)) { needComps.add(u); u = compByUid[u] && compByUid[u].parentComp; } };
 
+    // Build Empty Comp: just the comp at the frame's size, with the controller and a background plate (a null with Alpha on).
+    // Vector / Raster / Comp exports then land in it at their exact spots
+    if (this.action === 'empty') { job.base.ensureOnly = true; return job; }
+
     if (this.action === 'build') {
       // base plate: a solid, unless there's more than a flat colour to show
       const full = { x: 0, y: 0, w: F.width, h: F.pageHeight };
@@ -397,6 +401,7 @@ class Job {
   }
 
   summary(job) {
+    if (job.action === 'empty') return `Build Empty Comp: ${job.frame.name}, ${job.frame.width} × ${job.frame.height}, sent to After Effects`;
     const label = { build: 'Build Entire Comp', vector: 'Export as Vector', 'vector-motion': 'Export as Vector + Motion', raster: 'Export as Raster', comp: 'Export as Comp' }[job.action];
     const changed = job.components.filter(c => !c.ensureOnly).length + job.items.length;
     return `${label}: ${changed} layer${changed === 1 ? '' : 's'} sent to After Effects`;

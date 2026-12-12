@@ -174,7 +174,8 @@
         // Alpha switched since the last Build: background layers may change type (solid <-> null, image <-> null)
         var wasAlpha = c.comment.indexOf("|alpha") > 0;
         this.alphaChanged = !isNew && wasAlpha !== !!this.job.alpha;
-        if (this.job.action === "build") c.comment = tag + (this.job.alpha ? "|alpha" : "");
+        if (this.job.action === "build" || (this.job.action === "empty" && isNew)) c.comment = tag + (this.job.alpha ? "|alpha" : "");
+        if (this.job.action === "empty" && !isNew) this.notes.push("\"" + c.name + "\" already exists: opened it, nothing changed");
         if (this.alphaChanged && this.job.action === "build") this.notes.push(this.job.alpha ? "Alpha on: page and component backgrounds left out" : "Alpha off: backgrounds back in");
         return c;
     };
@@ -643,7 +644,7 @@
 
     Run.prototype.go = function () {
         var J = this.job, self = this, i;
-        if (J.action !== "build" && !this.frameCompExists()) return this.goLoose();
+        if (J.action !== "build" && J.action !== "empty" && !this.frameCompExists()) return this.goLoose();
         var comp = this.frameComp();
         comp.time = 0;                        // parenting compensates at the current time: use the start
         var main = this.target(comp);

@@ -6,7 +6,7 @@
   const TAG_KEY = { component: '1', png: '2', vector: '3', text: '4', skip: '5', '': '0' };
   const ICON = { frame: '▭', component: '◆', png: '▣', vector: '⬠', text: 'T', skip: '⊘', '': '·' };
   const PRESETS = ['', 'count-up', 'count-down', 'chart-grow', 'progress-fill', 'fade-in', 'slide-in'];
-  const ACTIONS = { build: 'Build Entire Comp', vector: 'Export as Vector', 'vector-motion': 'Vector + Motion', raster: 'Export as Raster', comp: 'Export as Comp' };
+  const ACTIONS = { build: 'Build Entire Comp', empty: 'Build Empty Comp', vector: 'Export as Vector', 'vector-motion': 'Vector + Motion', raster: 'Export as Raster', comp: 'Export as Comp' };
   // After Effects label colours, in the order the importer hands them to components
   const AE_LABEL_HEX = { 1: '#B53838', 2: '#E4D84C', 3: '#A9CBC7', 4: '#E5BCC9', 5: '#A9A9CA', 6: '#E7C19E', 7: '#B3C7B3', 8: '#677DE0', 9: '#4AA44C', 10: '#8E2C9A', 11: '#E8920D', 12: '#7F452A', 13: '#F46DD6', 14: '#3DA2A5', 15: '#A89677', 16: '#1E401E' };
   const LABELS = [8, 9, 11, 10, 14, 13, 6, 3, 2, 7, 4, 12, 5, 15, 16, 1];
@@ -655,6 +655,7 @@
     const realSel = selection.filter(el => !isFrame(el));
     document.querySelectorAll('[data-needs-sel]').forEach(b => b.disabled = !realSel.length);
     document.querySelector('[data-action="build"]').disabled = !act;
+    document.querySelector('[data-action="empty"]').disabled = !act;
     ['#dupBtn', '#hideBtn', '#delBtn'].forEach(id => $(id).disabled = !realSel.length);
     $('#hideBtn').textContent = realSel.length && realSel.every(el => el.hasAttribute('data-ae-hidden')) ? 'Show' : 'Hide';
     $('#selInfo').textContent = selection.length ? (selection.length === 1 ? aeName(selection[0]) : `${selection.length} layers selected`) : (act ? act.meta.name : 'Nothing selected');
@@ -895,6 +896,7 @@
       deep ? selectLayerMenu(F, deep) : null,
       deep && hasClip() ? { label: 'Paste', key: '⌘V', action: () => { select(F.frameEl); pasteLayers(); } } : null,
       { label: 'Build this frame', action: async () => { await activate(F); runAction('build'); } },
+      { label: 'Build empty comp', action: async () => { await activate(F); runAction('empty'); } },
       { sep: true },
       { label: 'Rename frame…', key: 'double-click', action: () => renameFrame(F) },
       { label: 'Frame size…', action: async () => { await activate(F); select(F.frameEl); setTimeout(() => { const w = $('#frameW'); if (w) { w.focus(); w.select(); } }, 0); } },
@@ -998,7 +1000,7 @@
     btn = btn || document.querySelector(`.act[data-action="${action}"]`);
     if (!act || !doc) { toast('warn', 'No frame selected', ['Capture a page with the Ripple Capture button first.']); return; }
     const els = selection.filter(el => !isFrame(el));
-    if (action !== 'build' && !els.length) { toast('warn', 'Select a layer first'); return; }
+    if (action !== 'build' && action !== 'empty' && !els.length) { toast('warn', 'Select a layer first'); return; }
     if (!frameEl) { toast('err', 'This frame has no frame element'); return; }
     ensureUid(frameEl);
     frameEl.querySelectorAll('[data-ae]').forEach(ensureUid);
@@ -1027,7 +1029,7 @@
         t.className = 'toast ok';
         t.querySelector('b').textContent = 'Done in After Effects ✓';
         status.textContent = (j.log || '').trim();
-        if (action === 'build') api('/api/focus-ae', {});
+        if (action === 'build' || action === 'empty') api('/api/focus-ae', {});
         setTimeout(() => t.remove(), 9000);
         return;
       }
